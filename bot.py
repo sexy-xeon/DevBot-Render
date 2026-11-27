@@ -41,6 +41,7 @@ OWNER_ID = int(os.getenv("OWNER_ID", "5206554804"))
 _rdp_session = None
 _rdp_lock = threading.Lock()
 _bot_app = None
+_last_error = None
 
 
 # ──────────────────────────────────────────────
@@ -48,13 +49,17 @@ _bot_app = None
 # ──────────────────────────────────────────────
 
 class _HealthHandler(BaseHTTPRequestHandler):
-    """Simple health-check handler for Render."""
+    """Health-check handler — also returns last error for debugging."""
 
     def do_GET(self):
+        if _last_error:
+            body = f"OK\n\nERROR: {_last_error}".encode()
+        else:
+            body = b"OK"
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
         self.end_headers()
-        self.wfile.write(b"OK")
+        self.wfile.write(body)
 
     def log_message(self, *args, **kwargs):
         pass
@@ -377,6 +382,8 @@ def main():
         _bot_app.add_handler(CommandHandler("ping", ping_handler))
 
         async def _error_handler(update: Update, context: ContextTypes.DEFAULT_TYPE, e: Exception):
+            global _last_error
+            _last_error = str(e)
             log.error("Bot error: %s", e, exc_info=True)
 
         _bot_app.add_error_handler(_error_handler)
@@ -384,6 +391,8 @@ def main():
         log.info("DevBot started — waiting for commands...")
         _bot_app.run_polling()
     except Exception as e:
+        global _last_error
+        _last_error = str(e)
         log.error("FATAL: Bot startup failed: %s", e, exc_info=True)
         while True:
             time.sleep(30)

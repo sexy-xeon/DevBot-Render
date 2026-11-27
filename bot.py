@@ -49,13 +49,18 @@ _last_error = None
 # ──────────────────────────────────────────────
 
 class _HealthHandler(BaseHTTPRequestHandler):
-    """Health-check handler — also returns last error for debugging."""
+    """Health-check handler — also returns full diagnostics for debugging."""
 
     def do_GET(self):
+        diag = []
+        diag.append("STATUS: OK")
+        diag.append(f"BOT_TOKEN: {'set' if BOT_TOKEN and len(BOT_TOKEN) > 10 else 'MISSING'}")
+        diag.append(f"OWNER_ID: {OWNER_ID}")
+        diag.append(f"Bot app: {'built' if _bot_app is not None else 'NOT built'}")
+        diag.append(f"RDP session: {'ready' if _rdp_session and _rdp_session.is_ready else 'not connected'}")
         if _last_error:
-            body = f"OK\n\nERROR: {_last_error}".encode()
-        else:
-            body = b"OK"
+            diag.append(f"ERROR: {_last_error}")
+        body = "\n".join(diag).encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/plain")
         self.end_headers()

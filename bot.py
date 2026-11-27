@@ -119,11 +119,11 @@ def _is_owner(user_id: int) -> bool:
 # ──────────────────────────────────────────────
 
 # ── Connection state for step-by-step /connect ──
-_conn_state = {}  # user_id → {"step": "host"|"user"|"pass", "host":, "port":, "user":}
+_conn_state = {}  # user_id → {"step": "ip"|"pass", "host":, "port":}
 
 
 async def connect_handler(update, context):
-    """/connect — Step-by-step: IP+port → username → password → connect."""
+    """/connect — Step-by-step: IP+port → password → connect (username=Admin)."""
     if not _is_owner(update.effective_user.id):
         await update.message.reply_text("🚫 Ye bot sirf owner ke liye hai.")
         return
@@ -133,25 +133,25 @@ async def connect_handler(update, context):
     # ── If no pending connection, start the flow ──
     if uid not in _conn_state:
         await update.message.reply_text(
-            "🔌 **RDP Connect — Step 1 of 3**\n"
-            "IP aur port bhej do (colon format):\n"
-            "`103.127.30.214:3330`\n\n"
-            "Example: `/connect 103.127.30.214:3330`"
+            "🔌 **RDP Connect** — pehle IP address bhejo.\n\n"
+            "• Port 3389 hai to sirf IP: `1.2.3.4`\n"
+            "• Alag port hai to: `1.2.3.4:65430`\n"
+            "• Ya dono alag-alag: `/connect 1.2.3.4 65430`\n\n"
+            "`/cancel` bhejo to ruk jayega."
         )
         return
 
     state = _conn_state[uid]
     step = state["step"]
 
-    # ── Step 1: Receive IP + port (accepts "host:port" or "host port") ──
-    if step == "host":
+    # ── Step 1: Receive IP + port ──
+    if step == "ip":
         if not context.args:
             await update.message.reply_text(
-                "IP aur port bhej do:\n`103.127.30.214:3330`"
+                "IP bhej do:\n• `1.2.3.4` (port 3389)\n• `1.2.3.4:65430` (custom port)"
             )
             return
 
-        # Accept both "host:port" (single arg) and "host port" (two args)
         raw = " ".join(context.args)
         host, port = None, None
 
@@ -162,56 +162,49 @@ async def connect_handler(update, context):
                 port = int(parts[1].strip())
             except ValueError:
                 await update.message.reply_text(
-                    "Port ek number hona chahiye. Example: `103.127.30.214:3330`"
+                    "Port ek number hona chahiye. Example: `1.2.3.4:65430`"
                 )
                 return
         else:
             parts = raw.split()
-            if len(parts) < 2:
-                await update.message.reply_text(
-                    "IP aur port bhej do:\n`103.127.30.214:3330`"
-                )
-                return
             host = parts[0].strip()
-            try:
-                port = int(parts[1].strip())
-            except ValueError:
-                await update.message.reply_text(
-                    "Port ek number hona chahiye. Example: `103.127.30.214:3330`"
-                )
-                return
+            if len(parts) >= 2:
+                try:
+                    port = int(parts[1].strip())
+                except ValueError:
+                    await update.message.reply_text(
+                        "Port ek number hona chahiye. Example: `1.2.3.4 65430`"
+                    )
+                    return
+            else:
+                port = 3389  # default
+
+        # Validate IP format
+        import re
+        if not re.match(r'^(\d{1,3}\.){3}\d{1,3}$', host):
+            await update.message.reply_text(
+                "IP address sahi format mein hona chahiye. Example: `1.2.3.4`"
+            )
+            return
 
         state["host"] = host
         state["port"] = port
-        state["step"] = "user"
-        await update.message.reply_text(
-            f"✅ Server: `{host}:{port}`\n\n"
-            "🔌 **Step 2 of 3** — Username bhej do:\n`sahibabad`"
-        )
-        return
-
-    # ── Step 2: Receive username ──
-    if step == "user":
-        if not context.args:
-            await update.message.reply_text("Username bhej do: `sahibabad`")
-            return
-        state["user"] = context.args[0].strip()
         state["step"] = "pass"
         await update.message.reply_text(
-            f"✅ User: `{state['user']}`\n\n"
-            "🔌 **Step 3 of 3** — Password bhej do:"
+            f"✅ Server: `{host}:{port}`\n\n"
+            "🔐 **Ab password bhej do:**"
         )
         return
 
-    # ── Step 3: Receive password → connect ──
+    # ── Step 2: Receive password → connect ──
     if step == "pass":
         if not context.args:
             await update.message.reply_text("Password bhej do.")
             return
-        password = context.args[0].strip()
+        password = " ".join(context.args).strip()
         host = state["host"]
         port = state["port"]
-        username = state["user"]
+        username = "Admin"  # default username
         del _conn_state[uid]  # clear state before connecting
 
         msg = await update.message.reply_text(
@@ -256,6 +249,20 @@ async def connect_handler(update, context):
             log.error("Connect error: %s", e, exc_info=True)
             await msg.edit_text(f"❌ Error: `{e}`")
         return
+
+
+async def cancel_handler(update, context):
+    """/cancel — Cancel any pending /connect flow."""
+    if not _is_owner(update.effective_user.id):
+        await update.message.reply_text("🚫 Ye bot sirf owner ke liye hai.")
+        return
+
+    uid = update.effective_user.id
+    if uid in _conn_state:
+        del _conn_state[uid]
+        await update.message.reply_text("✅ Connect flow cancel kar diya.")
+    else:
+        await update.message.reply_text("ℹ️ Koi pending connect flow nahi hai.")
 
 
 async def disconnect_handler(update, context):
@@ -460,6 +467,7 @@ def main():
         _bot_app = Application.builder().token(BOT_TOKEN).build()
 
         _bot_app.add_handler(CommandHandler("connect", connect_handler))
+        _bot_app.add_handler(CommandHandler("cancel", cancel_handler))
         _bot_app.add_handler(CommandHandler("disconnect", disconnect_handler))
         _bot_app.add_handler(CommandHandler("install", install_handler))
         _bot_app.add_handler(CommandHandler("screen", screen_handler))

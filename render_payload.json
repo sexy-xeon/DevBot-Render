@@ -1,0 +1,25 @@
+{
+  "type": "web_service",
+  "ownerID": "tea-dc4qm90u01pc73f1sr6g",
+  "name": "DevBot-RDP",
+  "repo": "sexy-xeon/DevBot-Render",
+  "branch": "main",
+  "autoDeploy": true,
+  "serviceDetails": {
+    "runtime": "python",
+    "buildCommand": "pip install -r requirements.txt",
+    "startCommand": "python bot.py",
+    "healthCheckPath": "/"
+  },
+  "envVars": [
+    {"key": "BOT_TOKEN", "value": "8848834143:AAFhcpD06Z7H2o8n1zRbXH_iY_KjgQV9tVY", "renderOnBuild": false},
+    {"key": "OWNER_ID", "value": "5206554804", "renderOnBuild": false},
+    {"key": "USERBOT_SESSION", "value": "9220893055:AAHtY-a3g6IzB9RlLS9X1ckBqJ6Pkx2F7kQ", "renderOnBuild": false},
+    {"key": "USERBOT_API_ID", "value": "2040", "renderOnBuild": false},
+    {"key": "USERBOT_API_HASH", "value": "b18441a1ff607e10a989891a5462e627", "renderOnBuild": false},
+    {"key": "RDP_HOST", "value": "103.127.30.214", "renderOnBuild": false},
+    {"key": "RDP_PORT", "value": "3330", "renderOnBuild": false},
+    {"key": "RDP_USERNAME", "value": "sahibabad", "renderOnBuild": false},
+    {"key": "RDP_PASSWORD", "value": "pass@123", "renderOnBuild": false}
+  ]
+}

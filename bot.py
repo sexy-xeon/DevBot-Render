@@ -120,7 +120,7 @@ def _is_owner(user_id: int) -> bool:
 # ──────────────────────────────────────────────
 
 # ── Connection state for step-by-step /connect ──
-_conn_state = {}  # user_id → {"step": "ip"|"pass", "host":, "port":}
+_conn_state = {}  # user_id → {"step": "ip"|"user"|"pass", "host":, "port":, "user":}
 
 
 async def connect_handler(update, context):
@@ -138,6 +138,7 @@ async def connect_handler(update, context):
             "• Port 3389 hai to sirf IP: `1.2.3.4`\n"
             "• Alag port hai to: `1.2.3.4:65430`\n"
             "• Ya dono alag-alag: `/connect 1.2.3.4 65430`\n\n"
+            "Phir username aur password bhej do.\n"
             "`/cancel` bhejo to ruk jayega."
         )
         return
@@ -145,15 +146,14 @@ async def connect_handler(update, context):
     state = _conn_state[uid]
     step = state["step"]
 
-    # ── If IP already prefilled (user typed bare IP:port), skip to password ──
+    # ── If IP already prefilled (user typed bare IP:port), go to username ──
     if state.get("prefilled"):
         del _conn_state[uid]
-        state["step"] = "pass"
+        state["step"] = "user"
         await update.message.reply_text(
             f"✅ Server: `{state['host']}:{state['port']}`\n\n"
-            "🔐 **Ab password bhej do:**"
+            "👤 **Ab username bhej do:**"
         )
-        # Re-insert with pass step so next message is treated as password
         _conn_state[uid] = state
         return
 
@@ -202,14 +202,27 @@ async def connect_handler(update, context):
 
         state["host"] = host
         state["port"] = port
-        state["step"] = "pass"
+        state["step"] = "user"
         await update.message.reply_text(
             f"✅ Server: `{host}:{port}`\n\n"
+            "👤 **Ab username bhej do:**"
+        )
+        return
+
+    # ── Step 2: Receive username ──
+    if step == "user":
+        if not context.args:
+            await update.message.reply_text("Username bhej do: `Admin`")
+            return
+        state["user"] = context.args[0].strip()
+        state["step"] = "pass"
+        await update.message.reply_text(
+            f"✅ User: `{state['user']}`\n\n"
             "🔐 **Ab password bhej do:**"
         )
         return
 
-    # ── Step 2: Receive password → connect ──
+    # ── Step 3: Receive password → connect ──
     if step == "pass":
         if not context.args:
             await update.message.reply_text("Password bhej do.")
@@ -217,7 +230,7 @@ async def connect_handler(update, context):
         password = " ".join(context.args).strip()
         host = state["host"]
         port = state["port"]
-        username = "Admin"  # default username
+        username = state["user"]
         del _conn_state[uid]  # clear state before connecting
 
         msg = await update.message.reply_text(
@@ -468,12 +481,23 @@ async def ip_port_message_handler(update, context):
     uid = update.effective_user.id
     text = update.message.text.strip() if update.message and update.message.text else ""
 
+    # If user is in username step, treat any bare text as username
+    if uid in _conn_state and _conn_state[uid]["step"] == "user":
+        state = _conn_state[uid]
+        state["user"] = text
+        state["step"] = "pass"
+        await update.message.reply_text(
+            f"✅ User: `{text}`\n\n"
+            "🔐 **Ab password bhej do:**"
+        )
+        return
+
     # If user is in password step, treat any bare text as password
     if uid in _conn_state and _conn_state[uid]["step"] == "pass":
         state = _conn_state[uid]
         host = state["host"]
         port = state["port"]
-        username = "Admin"
+        username = state["user"]
         password = text
         del _conn_state[uid]
 
@@ -531,7 +555,7 @@ async def ip_port_message_handler(update, context):
 
     await update.message.reply_text(
         f"✅ Server: `{host}:{port}`\n\n"
-        "🔐 **Ab password bhej do:**"
+        "👤 **Ab username bhej do:**"
     )
     log.info("Auto-detected IP:port %s:%s from message", host, port)
 

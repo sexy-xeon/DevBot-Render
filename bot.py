@@ -134,28 +134,53 @@ async def connect_handler(update, context):
     if uid not in _conn_state:
         await update.message.reply_text(
             "🔌 **RDP Connect — Step 1 of 3**\n"
-            "IP aur port bhej do (space se alag):\n"
-            "`103.127.30.214 3330`\n\n"
-            "Example: `/connect 103.127.30.214 3330`"
+            "IP aur port bhej do (colon format):\n"
+            "`103.127.30.214:3330`\n\n"
+            "Example: `/connect 103.127.30.214:3330`"
         )
         return
 
     state = _conn_state[uid]
     step = state["step"]
 
-    # ── Step 1: Receive IP + port ──
+    # ── Step 1: Receive IP + port (accepts "host:port" or "host port") ──
     if step == "host":
-        if not context.args or len(context.args) < 2:
+        if not context.args:
             await update.message.reply_text(
-                "IP aur port bhej do (space se alag):\n`103.127.30.214 3330`"
+                "IP aur port bhej do:\n`103.127.30.214:3330`"
             )
             return
-        try:
-            host = context.args[0].strip()
-            port = int(context.args[1].strip())
-        except ValueError:
-            await update.message.reply_text("Port ek number hona chahiye. Example: `3330`")
-            return
+
+        # Accept both "host:port" (single arg) and "host port" (two args)
+        raw = " ".join(context.args)
+        host, port = None, None
+
+        if ":" in raw:
+            parts = raw.split(":", 1)
+            host = parts[0].strip()
+            try:
+                port = int(parts[1].strip())
+            except ValueError:
+                await update.message.reply_text(
+                    "Port ek number hona chahiye. Example: `103.127.30.214:3330`"
+                )
+                return
+        else:
+            parts = raw.split()
+            if len(parts) < 2:
+                await update.message.reply_text(
+                    "IP aur port bhej do:\n`103.127.30.214:3330`"
+                )
+                return
+            host = parts[0].strip()
+            try:
+                port = int(parts[1].strip())
+            except ValueError:
+                await update.message.reply_text(
+                    "Port ek number hona chahiye. Example: `103.127.30.214:3330`"
+                )
+                return
+
         state["host"] = host
         state["port"] = port
         state["step"] = "user"

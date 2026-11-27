@@ -1,12 +1,17 @@
 # -*- coding: utf-8 -*-
 """
-DevBot — Telegram Bot + RDP Session integration.
+DevBot — Universal Telegram Bot + RDP Session.
 
-A single Telegram bot that:
-  - /start       → Connects to RDP, clones the public repo, starts the userbot
-  - /screen      → Captures a screenshot of the RDP screen and sends it
-  - /cmd <cmd>   → Runs a command on the RDP machine and returns output
-  - /ping        → Checks if RDP session is alive
+Works with ANY Windows RDP server. Connect with credentials via Telegram,
+auto-installs Python + Node.js, then run any command on the remote machine.
+
+Commands:
+  /connect <host> <port> <user> <pass>  → Connect to any Windows RDP
+  /disconnect                            → Disconnect current RDP session
+  /install                              → Auto-install Python + Node.js on RDP
+  /screen                               → Capture and send RDP screenshot
+  /cmd <command>                        → Run a command on the RDP machine
+  /ping                                 → Check RDP session status
 
 The RDP session runs in the background with auto-reconnect and
 screen-alive (ext_out_queue consumer) so it never dies.
@@ -15,16 +20,16 @@ screen-alive (ext_out_queue consumer) so it never dies.
 import asyncio
 import logging
 import os
+import re
 import subprocess
 import sys
 import threading
 import time
 from http.server import HTTPServer, BaseHTTPRequestHandler
 
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Update
 from telegram.ext import (
-    Application, CommandHandler, ContextTypes, MessageHandler,
-    filters
+    Application, CommandHandler, ContextTypes,
 )
 
 # Patch aardwolf BEFORE importing rdp_session (sets AlternateShell='cmd.exe')
@@ -44,24 +49,8 @@ log = logging.getLogger("devbot")
 # Configuration
 # ──────────────────────────────────────────────
 # Telegram hosting bot (receives commands from Telegram)
-BOT_TOKEN = "8848834143:AAFhcpD06Z7H2o8n1zRbXH_iY_KjgQV9tVY"
-OWNER_ID = 5206554804
-
-# Userbot session string (runs on RDP machine as the actual user account)
-USERBOT_SESSION = "9220893055:AAHtY-a3g6IzB9RlLS9X1ckBqJ6Pkx2F7kQ"
-USERBOT_API_ID = "2040"
-USERBOT_API_HASH = "b18441a1ff607e10a989891a5462e627"
-
-# RDP connection settings (Sahibabad server)
-RDP_HOST = "103.127.30.214"
-RDP_PORT = 3330
-RDP_USERNAME = "sahibabad"
-RDP_PASSWORD = "pass@123"
-RDP_DOMAIN = ""
-
-# Repo to clone on RDP machine
-REPO_URL = "https://github.com/sexy-xeon/DevBot.git"
-RDP_CLONE_DIR = "C:\\DevBot"
+BOT_TOKEN = os.getenv("BOT_TOKEN", "8848834143:AAFhcpD06Z7H2o8n1zRbXH_iY_KjgQV9tVY")
+OWNER_ID = int(os.getenv("OWNER_ID", "5206554804"))
 
 # RDP session (persistent, single instance)
 _rdp_session = None
@@ -78,100 +67,208 @@ def get_rdp_session() -> RDPSession:
 
 
 # ──────────────────────────────────────────────
+# Helper: check if owner
+# ──────────────────────────────────────────────
+
+def _is_owner(user_id: int) -> bool:
+    return user_id == OWNER_ID
+
+
+# ──────────────────────────────────────────────
 # Command handlers
 # ──────────────────────────────────────────────
 
-async def start_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """/start — Connect RDP, clone repo, install deps, start userbot with session string."""
+async def connect_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/connect <host> <port> <user> <pass> — Connect to any Windows RDP."""
     user_id = update.effective_user.id
-    if user_id != OWNER_ID:
+    if not _is_owner(user_id):
         await update.message.reply_text("🚫 Ye bot sirf owner ke liye hai.")
         return
 
-    msg = await update.message.reply_text("⏳ RDP connect ho raha hai...")
+    if not context.args or len(context.args) < 4:
+        await update.message.reply_text(
+            "**用法:** `/connect <host> <port> <username> <password>`\n\n"
+            "**Example:** `/connect 103.127.30.214 3330 sahibabad pass@123`\n"
+            "Koi bhi Windows RDP server ho, creds bhej do — bot connect ho jayega."
+        )
+        return
+
+    host = context.args[0].strip()
+    port = int(context.args[1].strip())
+    username = context.args[2].strip()
+    password = context.args[3].strip()
+
+    msg = await update.message.reply_text(f"⏳ RDP connect ho raha hai `{host}:{port}`...")
 
     try:
-        # Step 1: Connect to RDP
         rdp = get_rdp_session()
-        if not rdp.is_ready:
-            def _connect():
-                rdp.connect(
-                    host=RDP_HOST,
-                    port=RDP_PORT,
-                    username=RDP_USERNAME,
-                    password=RDP_PASSWORD,
-                    domain=RDP_DOMAIN,
-                    timeout=60,
-                )
 
-            await asyncio.get_event_loop().run_in_executor(None, _connect)
-            await msg.edit_text("✅ RDP connected. Cloning repo...")
+        # If already connected to a different host, disconnect first
+        if rdp.is_ready:
+            log.info("RDP already connected — disconnecting before reconnect")
+            await msg.edit_text("⏳ Pehle wale session ko disconnect kar raha...")
+            try:
+                await asyncio.get_event_loop().run_in_executor(None, rdp.disconnect)
+            except Exception as e:
+                log.warning("Disconnect error (continuing): %s", e)
+            await asyncio.sleep(2)
+
+        def _connect():
+            rdp.connect(
+                host=host,
+                port=port,
+                username=username,
+                password=password,
+                domain="",
+                timeout=60,
+            )
+
+        await asyncio.get_event_loop().run_in_executor(None, _connect)
+
+        if rdp.is_ready:
+            await msg.edit_text(
+                f"✅ **RDP Connect ho gaya!**\n"
+                f"📍 Server: `{host}:{port}`\n"
+                f"👤 User: `{username}`\n\n"
+                f"Ab ye commands use karo:\n"
+                f"• `/install` — Python + Node.js install karo\n"
+                f"• `/screen` — Screenshot\n"
+                f"• `/cmd <command>` — Command run karo\n"
+                f"• `/ping` — Status check"
+            )
+            log.info("RDP connected to %s:%s as %s", host, port, username)
         else:
-            log.info("RDP already connected")
-
-        # Step 2: Clone the repo on RDP machine
-        clone_cmd = (
-            f'if exist "{RDP_CLONE_DIR}" rmdir /s /q "{RDP_CLONE_DIR}" & '
-            f'git clone {REPO_URL} "{RDP_CLONE_DIR}"'
-        )
-        clone_result = rdp.run_command(clone_cmd, timeout=120)
-        log.info("Clone result: %s", clone_result[:200])
-
-        # Step 3: Install Python dependencies on RDP machine
-        await msg.edit_text("⏳ RDP par dependencies install ho rahe hain...")
-        pip_cmd = (
-            f'cd /d "{RDP_CLONE_DIR}" && '
-            f'python -m pip install telethon requests qrcode gtts yt_dlp python-telegram-bot --quiet'
-        )
-        pip_result = rdp.run_command(pip_cmd, timeout=300)
-        log.info("Pip result: %s", pip_result[:200])
-
-        # Step 4: Start the userbot on RDP with session string
-        await msg.edit_text("⏳ Userbot start ho raha hai...")
-
-        # Set env vars and start userbot in background
-        start_cmd = (
-            f'cd /d "{RDP_CLONE_DIR}" && '
-            f'set API_ID={USERBOT_API_ID} && '
-            f'set API_HASH={USERBOT_API_HASH} && '
-            f'set SESSION_STRING={USERBOT_SESSION} && '
-            f'set USERBOT_OWNER_ID={OWNER_ID} && '
-            f'set USERBOT_MODE=1 && '
-            f'start "" python dev_userbot_hoster_fixed.py --userbot'
-        )
-        start_result = rdp.run_command(start_cmd, timeout=30)
-        log.info("Start result: %s", start_result[:200])
-
-        # Step 5: Take screenshot to confirm
-        screenshot_path = "/home/user/telegram-rdp-bot/screen_start.png"
-        rdp.save_screenshot(screenshot_path)
-
-        await msg.edit_text(
-            "✅ **DevBot RDP Userbot start ho gaya!**\n"
-            f"📍 RDP: `{RDP_HOST}:{RDP_PORT}`\n"
-            f"📁 Repo: `{REPO_URL}`\n"
-            f"🔑 Session: Userbot active\n"
-            f"🤖 Userbot: chal raha hai\n\n"
-            f"Commands:\n"
-            f"• `/screen` — Screenshot\n"
-            f"• `/cmd <command>` — Command run karo\n"
-            f"• `/ping` — Status check"
-        )
-
-        # Send screenshot
-        if os.path.exists(screenshot_path):
-            with open(screenshot_path, 'rb') as f:
-                await update.message.reply_photo(photo=f, caption="📸 RDP screen")
+            await msg.edit_text(f"❌ RDP connection failed. Credentials check karo.")
 
     except Exception as e:
-        log.error("Start error: %s", e)
+        log.error("Connect error: %s", e)
+        await msg.edit_text(f"❌ Error: `{e}`")
+
+
+async def disconnect_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/disconnect — Disconnect the current RDP session."""
+    user_id = update.effective_user.id
+    if not _is_owner(user_id):
+        await update.message.reply_text("🚫 Ye bot sirf owner ke liye hai.")
+        return
+
+    msg = await update.message.reply_text("⏳ RDP disconnect ho raha...")
+    try:
+        rdp = get_rdp_session()
+        if rdp.is_ready:
+            await asyncio.get_event_loop().run_in_executor(None, rdp.disconnect)
+            await msg.edit_text("✅ RDP session disconnected.")
+        else:
+            await msg.edit_text("ℹ️ RDP session already disconnected.")
+    except Exception as e:
+        log.error("Disconnect error: %s", e)
+        await msg.edit_text(f"❌ Error: `{e}`")
+
+
+async def install_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/install — Auto-install Python + Node.js on the RDP Windows machine."""
+    user_id = update.effective_user.id
+    if not _is_owner(user_id):
+        await update.message.reply_text("🚫 Ye bot sirf owner ke liye hai.")
+        return
+
+    msg = await update.message.reply_text("⏳ RDP par Python + Node.js install ho rahe hain...")
+
+    try:
+        rdp = get_rdp_session()
+        if not rdp.is_ready:
+            await msg.edit_text("❌ RDP session not ready. Pehle `/connect` karo.")
+            return
+
+        # ── Step 1: Check & Install Python ──
+        await msg.edit_text("⏳ Python check kar raha...")
+        check_py = rdp.run_command("python --version 2>&1", timeout=15)
+        if "Python" in check_py:
+            await msg.edit_text(f"✅ Python already installed: `{check_py.strip()}`")
+        else:
+            await msg.edit_text("⏳ Python install ho raha hai (winget)...")
+            # Try winget first (Windows 10/11 built-in)
+            py_install = (
+                'winget install -e --id Python.Python.3.12 --accept-source-agreements '
+                '--accept-package-agreements --silent 2>&1'
+            )
+            result = rdp.run_command(py_install, timeout=600)
+            log.info("Python install result: %s", result[:200])
+
+            # Refresh PATH so python is available immediately
+            rdp.run_command("setx PATH \"%PATH%;%LOCALAPPDATA%\\Programs\\Python\\Python312\\;%LOCALAPPDATA%\\Programs\\Python\\Python312\\Scripts\\\"", timeout=15)
+
+            check_py2 = rdp.run_command("python --version 2>&1", timeout=15)
+            if "Python" in check_py2:
+                await msg.edit_text(f"✅ Python installed: `{check_py2.strip()}`")
+            else:
+                # Fallback: download python installer and install silently
+                await msg.edit_text("⏳ Winget fail hua — direct download se install kar raha...")
+                download_cmd = (
+                    'curl -L -o python_installer.exe '
+                    'https://www.python.org/ftp/python/3.12.0/python-3.12.0-amd64.exe 2>&1'
+                )
+                rdp.run_command(download_cmd, timeout=300)
+                install_cmd = (
+                    'python_installer.exe /quiet InstallAllUsers=1 PrependPath=1 '
+                    'Include_test=0 2>&1'
+                )
+                rdp.run_command(install_cmd, timeout=600)
+                check_py3 = rdp.run_command("python --version 2>&1", timeout=15)
+                await msg.edit_text(f"✅ Python install attempt: `{check_py3.strip()}`")
+
+        # ── Step 2: Check & Install Node.js ──
+        await msg.edit_text("⏳ Node.js check kar raha...")
+        check_node = rdp.run_command("node --version 2>&1", timeout=15)
+        if "v" in check_node and "node" in check_node.lower():
+            await msg.edit_text(f"✅ Node.js already installed: `{check_node.strip()}`")
+        else:
+            await msg.edit_text("⏳ Node.js install ho raha hai (winget)...")
+            node_install = (
+                'winget install -e --id OpenJS.NodeJS.LTS --accept-source-agreements '
+                '--accept-package-agreements --silent 2>&1'
+            )
+            result = rdp.run_command(node_install, timeout=600)
+            log.info("Node install result: %s", result[:200])
+
+            check_node2 = rdp.run_command("node --version 2>&1", timeout=15)
+            if "v" in check_node2 and "node" in check_node2.lower():
+                await msg.edit_text(f"✅ Node.js installed: `{check_node2.strip()}`")
+            else:
+                # Fallback: download node MSI and install
+                await msg.edit_text("⏳ Winget fail hua — direct download se install kar raha...")
+                download_cmd = (
+                    'curl -L -o node_installer.msi '
+                    'https://nodejs.org/dist/v20.11.0/node-v20.11.0-x64.msi 2>&1'
+                )
+                rdp.run_command(download_cmd, timeout=300)
+                install_cmd = 'msiexec /i node_installer.msi /qn 2>&1'
+                rdp.run_command(install_cmd, timeout=600)
+                check_node3 = rdp.run_command("node --version 2>&1", timeout=15)
+                await msg.edit_text(f"✅ Node.js install attempt: `{check_node3.strip()}`")
+
+        # ── Step 3: Verify both ──
+        final_py = rdp.run_command("python --version 2>&1", timeout=15)
+        final_node = rdp.run_command("node --version 2>&1", timeout=15)
+        pip_check = rdp.run_command("pip --version 2>&1", timeout=15)
+
+        await msg.edit_text(
+            "✅ **Install complete!**\n"
+            f"🐍 Python: `{final_py.strip()}`\n"
+            f"📦 Pip: `{pip_check.strip()}`\n"
+            f"🟢 Node.js: `{final_node.strip()}`\n\n"
+            f"Ab `/cmd npm install <package>` ya `/cmd pip install <package>` use karo."
+        )
+
+    except Exception as e:
+        log.error("Install error: %s", e)
         await msg.edit_text(f"❌ Error: `{e}`")
 
 
 async def screen_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """/screen — Capture and send RDP screen screenshot."""
     user_id = update.effective_user.id
-    if user_id != OWNER_ID:
+    if not _is_owner(user_id):
         await update.message.reply_text("🚫 Ye bot sirf owner ke liye hai.")
         return
 
@@ -179,10 +276,10 @@ async def screen_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         rdp = get_rdp_session()
         if not rdp.is_ready:
-            await msg.edit_text("❌ RDP session not ready. Pehle /start karo.")
+            await msg.edit_text("❌ RDP session not ready. Pehle /connect karo.")
             return
 
-        screenshot_path = "/home/user/telegram-rdp-bot/screen_live.png"
+        screenshot_path = "/tmp/screen_live.png"
         rdp.save_screenshot(screenshot_path)
 
         if os.path.exists(screenshot_path):
@@ -199,7 +296,7 @@ async def screen_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def cmd_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """/cmd <command> — Run a command on the RDP machine."""
     user_id = update.effective_user.id
-    if user_id != OWNER_ID:
+    if not _is_owner(user_id):
         await update.message.reply_text("🚫 Ye bot sirf owner ke liye hai.")
         return
 
@@ -213,11 +310,11 @@ async def cmd_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         rdp = get_rdp_session()
         if not rdp.is_ready:
-            await msg.edit_text("❌ RDP session not ready. Pehle /start karo.")
+            await msg.edit_text("❌ RDP session not ready. Pehle /connect karo.")
             return
 
         result = await asyncio.get_event_loop().run_in_executor(
-            None, rdp.run_command, command, 30
+            None, rdp.run_command, command, 60
         )
 
         if result.strip():
@@ -232,7 +329,7 @@ async def cmd_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def ping_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """/ping — Check RDP session status."""
     user_id = update.effective_user.id
-    if user_id != OWNER_ID:
+    if not _is_owner(user_id):
         await update.message.reply_text("🚫 Ye bot sirf owner ke liye hai.")
         return
 
@@ -240,22 +337,13 @@ async def ping_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if rdp.is_ready:
         await update.message.reply_text("✅ RDP session alive — ready")
     else:
-        await update.message.reply_text("❌ RDP session not ready — /start karo")
+        await update.message.reply_text("❌ RDP session not ready — /connect karo")
 
 
 # ──────────────────────────────────────────────
-# Screenshot helper (add to RDPSession)
+# Screenshot helper (monkey-patch onto RDPSession)
 # ──────────────────────────────────────────────
 
-def _screenshot_thread():
-    """Take screenshot in a background thread."""
-    if _rdp_session and _rdp_session._conn:
-        buf = _rdp_session._conn.get_desktop_buffer()
-        if buf:
-            buf.save("/home/user/telegram-rdp-bot/screen_capture.png")
-
-
-# Monkey-patch save_screenshot onto RDPSession
 def _save_screenshot(self, path):
     """Save RDP screen buffer to a PNG file."""
     if self._conn is None:
@@ -265,6 +353,7 @@ def _save_screenshot(self, path):
         buf.save(path)
         return True
     return False
+
 
 RDPSession.save_screenshot = _save_screenshot
 
@@ -312,7 +401,9 @@ def main():
     _bot_app = Application.builder().token(BOT_TOKEN).build()
 
     # Add handlers
-    _bot_app.add_handler(CommandHandler("start", start_handler))
+    _bot_app.add_handler(CommandHandler("connect", connect_handler))
+    _bot_app.add_handler(CommandHandler("disconnect", disconnect_handler))
+    _bot_app.add_handler(CommandHandler("install", install_handler))
     _bot_app.add_handler(CommandHandler("screen", screen_handler))
     _bot_app.add_handler(CommandHandler("cmd", cmd_handler))
     _bot_app.add_handler(CommandHandler("ping", ping_handler))

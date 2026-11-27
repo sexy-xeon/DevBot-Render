@@ -113,64 +113,119 @@ def _is_owner(user_id: int) -> bool:
 # Command handlers
 # ──────────────────────────────────────────────
 
+# ── Connection state for step-by-step /connect ──
+_conn_state = {}  # user_id → {"step": "host"|"user"|"pass", "host":, "port":, "user":}
+
+
 async def connect_handler(update, context):
-    """/connect <host> <port> <user> <pass> — Connect to any Windows RDP."""
+    """/connect — Step-by-step: IP+port → username → password → connect."""
     if not _is_owner(update.effective_user.id):
         await update.message.reply_text("🚫 Ye bot sirf owner ke liye hai.")
         return
 
-    if not context.args or len(context.args) < 4:
+    uid = update.effective_user.id
+
+    # ── If no pending connection, start the flow ──
+    if uid not in _conn_state:
         await update.message.reply_text(
-            "**用法:** `/connect <host> <port> <username> <password>`\n\n"
-            "**Example:** `/connect 103.127.30.214 3330 sahibabad pass@123`\n"
-            "Koi bhi Windows RDP server ho, creds bhej do — bot connect ho jayega."
+            "🔌 **RDP Connect — Step 1 of 3**\n"
+            "IP aur port bhej do (space se alag):\n"
+            "`103.127.30.214 3330`\n\n"
+            "Example: `/connect 103.127.30.214 3330`"
         )
         return
 
-    host = context.args[0].strip()
-    port = int(context.args[1].strip())
-    username = context.args[2].strip()
-    password = context.args[3].strip()
+    state = _conn_state[uid]
+    step = state["step"]
 
-    msg = await update.message.reply_text(f"⏳ RDP connect ho raha hai `{host}:{port}`...")
-
-    try:
-        rdp = get_rdp_session()
-
-        if rdp.is_ready:
-            await msg.edit_text("⏳ Pehle wale session ko disconnect kar raha...")
-            try:
-                await asyncio.get_event_loop().run_in_executor(None, rdp.disconnect)
-            except Exception as e:
-                log.warning("Disconnect error (continuing): %s", e)
-            await asyncio.sleep(2)
-
-        def _connect():
-            rdp.connect(
-                host=host, port=port, username=username,
-                password=password, domain="", timeout=60,
+    # ── Step 1: Receive IP + port ──
+    if step == "host":
+        if not context.args or len(context.args) < 2:
+            await update.message.reply_text(
+                "IP aur port bhej do (space se alag):\n`103.127.30.214 3330`"
             )
+            return
+        try:
+            host = context.args[0].strip()
+            port = int(context.args[1].strip())
+        except ValueError:
+            await update.message.reply_text("Port ek number hona chahiye. Example: `3330`")
+            return
+        state["host"] = host
+        state["port"] = port
+        state["step"] = "user"
+        await update.message.reply_text(
+            f"✅ Server: `{host}:{port}`\n\n"
+            "🔌 **Step 2 of 3** — Username bhej do:\n`sahibabad`"
+        )
+        return
 
-        await asyncio.get_event_loop().run_in_executor(None, _connect)
+    # ── Step 2: Receive username ──
+    if step == "user":
+        if not context.args:
+            await update.message.reply_text("Username bhej do: `sahibabad`")
+            return
+        state["user"] = context.args[0].strip()
+        state["step"] = "pass"
+        await update.message.reply_text(
+            f"✅ User: `{state['user']}`\n\n"
+            "🔌 **Step 3 of 3** — Password bhej do:"
+        )
+        return
 
-        if rdp.is_ready:
-            await msg.edit_text(
-                f"✅ **RDP Connect ho gaya!**\n"
-                f"📍 Server: `{host}:{port}`\n"
-                f"👤 User: `{username}`\n\n"
-                f"Ab ye commands use karo:\n"
-                f"• `/install` — Python + Node.js install karo\n"
-                f"• `/screen` — Screenshot\n"
-                f"• `/cmd <command>` — Command run karo\n"
-                f"• `/ping` — Status check"
-            )
-            log.info("RDP connected to %s:%s as %s", host, port, username)
-        else:
-            await msg.edit_text(f"❌ RDP connection failed. Credentials check karo.")
+    # ── Step 3: Receive password → connect ──
+    if step == "pass":
+        if not context.args:
+            await update.message.reply_text("Password bhej do.")
+            return
+        password = context.args[0].strip()
+        host = state["host"]
+        port = state["port"]
+        username = state["user"]
+        del _conn_state[uid]  # clear state before connecting
 
-    except Exception as e:
-        log.error("Connect error: %s", e, exc_info=True)
-        await msg.edit_text(f"❌ Error: `{e}`")
+        msg = await update.message.reply_text(
+            f"⏳ RDP connect ho raha hai `{host}:{port}` as `{username}`..."
+        )
+
+        try:
+            rdp = get_rdp_session()
+
+            if rdp.is_ready:
+                await msg.edit_text("⏳ Pehle wale session ko disconnect kar raha...")
+                try:
+                    await asyncio.get_event_loop().run_in_executor(None, rdp.disconnect)
+                except Exception as e:
+                    log.warning("Disconnect error (continuing): %s", e)
+                await asyncio.sleep(2)
+
+            def _connect():
+                rdp.connect(
+                    host=host, port=port, username=username,
+                    password=password, domain="", timeout=60,
+                )
+
+            await asyncio.get_event_loop().run_in_executor(None, _connect)
+
+            if rdp.is_ready:
+                await msg.edit_text(
+                    f"✅ **RDP Connect ho gaya!**\n"
+                    f"📍 Server: `{host}:{port}`\n"
+                    f"👤 User: `{username}`\n\n"
+                    f"Ab ye commands use karo:\n"
+                    f"• `/install` — Python + Node.js install karo\n"
+                    f"• `/screen` — Screenshot\n"
+                    f"• `/cmd <command>` — Command run karo\n"
+                    f"• `/ping` — Status check"
+                )
+                log.info("RDP connected to %s:%s as %s", host, port, username)
+            else:
+                await msg.edit_text(f"❌ RDP connection failed. Credentials check karo.")
+
+        except Exception as e:
+            log.error("Connect error: %s", e, exc_info=True)
+            await msg.edit_text(f"❌ Error: `{e}`")
+        return
 
 
 async def disconnect_handler(update, context):

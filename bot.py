@@ -99,6 +99,21 @@ def get_rdp_session():
             _patch_aardwolf()
 
             from rdp_session import RDPSession
+
+            # Monkey-patch save_screenshot onto RDPSession
+            if not hasattr(RDPSession, 'save_screenshot'):
+                def _save_screenshot(self, path):
+                    """Save RDP screen buffer to a PNG file."""
+                    if self._conn is None:
+                        return False
+                    buf = self._conn.get_desktop_buffer()
+                    if buf:
+                        buf.save(path)
+                        return True
+                    return False
+
+                RDPSession.save_screenshot = _save_screenshot
+
             _rdp_session = RDPSession(auto_reconnect=True)
             log.info("RDP session created")
         except Exception as e:

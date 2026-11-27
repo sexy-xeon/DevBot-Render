@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+from http.server import HTTPServer, BaseHTTPRequestHandler
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
@@ -269,12 +270,43 @@ RDPSession.save_screenshot = _save_screenshot
 
 
 # ──────────────────────────────────────────────
+# Health check HTTP server (keeps Render port open)
+# ──────────────────────────────────────────────
+
+class _HealthHandler(BaseHTTPRequestHandler):
+    """Simple health-check handler for Render."""
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.end_headers()
+        self.wfile.write(b"OK")
+
+    def log_message(self, *args, **kwargs):
+        # Suppress default HTTP server logging
+        pass
+
+
+def start_health_server(port: int = 8080):
+    """Start a lightweight HTTP server in a background thread."""
+    server = HTTPServer(("0.0.0.0", port), _HealthHandler)
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    log.info(f"Health server listening on 0.0.0.0:{port}")
+    return server
+
+
+# ──────────────────────────────────────────────
 # Main
 # ──────────────────────────────────────────────
 
 def main():
     """Start the Telegram bot."""
     log.info("Starting DevBot...")
+
+    # Start health check server first (keeps Render port open)
+    health_port = int(os.getenv("PORT", "8080"))
+    start_health_server(health_port)
 
     global _bot_app
     _bot_app = Application.builder().token(BOT_TOKEN).build()

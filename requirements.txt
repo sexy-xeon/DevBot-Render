@@ -1,0 +1,7 @@
+telethon==1.46.0
+requests==2.32.3
+qrcode==8.2
+gtts==2.5.4
+yt_dlp==2026.11.23
+python-telegram-bot==22.8
+aardwolf==0.2.17

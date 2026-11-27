@@ -20,6 +20,7 @@ screen-alive (ext_out_queue consumer) so it never dies.
 import asyncio
 import logging
 import os
+import re
 import threading
 import time
 from http.server import HTTPServer, BaseHTTPRequestHandler
@@ -143,6 +144,18 @@ async def connect_handler(update, context):
 
     state = _conn_state[uid]
     step = state["step"]
+
+    # ── If IP already prefilled (user typed bare IP:port), skip to password ──
+    if state.get("prefilled"):
+        del _conn_state[uid]
+        state["step"] = "pass"
+        await update.message.reply_text(
+            f"✅ Server: `{state['host']}:{state['port']}`\n\n"
+            "🔐 **Ab password bhej do:**"
+        )
+        # Re-insert with pass step so next message is treated as password
+        _conn_state[uid] = state
+        return
 
     # ── Step 1: Receive IP + port ──
     if step == "ip":
@@ -444,6 +457,85 @@ async def ping_handler(update, context):
         await update.message.reply_text("ℹ️ RDP session not connected — /connect karo")
 
 
+# ── Message handler: auto-detect IP:port → start connect flow ──
+_IP_PORT_RE = re.compile(r'^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?::(\d{2,5}))?$')
+
+async def ip_port_message_handler(update, context):
+    """Detect bare text → route to /connect flow (IP:port or password)."""
+    if not _is_owner(update.effective_user.id):
+        return
+
+    uid = update.effective_user.id
+    text = update.message.text.strip() if update.message and update.message.text else ""
+
+    # If user is in password step, treat any bare text as password
+    if uid in _conn_state and _conn_state[uid]["step"] == "pass":
+        state = _conn_state[uid]
+        host = state["host"]
+        port = state["port"]
+        username = "Admin"
+        password = text
+        del _conn_state[uid]
+
+        msg = await update.message.reply_text(
+            f"⏳ RDP connect ho raha hai `{host}:{port}` as `{username}`..."
+        )
+
+        try:
+            rdp = get_rdp_session()
+
+            if rdp.is_ready:
+                await msg.edit_text("⏳ Pehle wale session ko disconnect kar raha...")
+                try:
+                    await asyncio.get_event_loop().run_in_executor(None, rdp.disconnect)
+                except Exception as e:
+                    log.warning("Disconnect error (continuing): %s", e)
+                await asyncio.sleep(2)
+
+            def _connect():
+                rdp.connect(
+                    host=host, port=port, username=username,
+                    password=password, domain="", timeout=60,
+                )
+
+            await asyncio.get_event_loop().run_in_executor(None, _connect)
+
+            if rdp.is_ready:
+                await msg.edit_text(
+                    f"✅ **RDP Connect ho gaya!**\n"
+                    f"📍 Server: `{host}:{port}`\n"
+                    f"👤 User: `{username}`\n\n"
+                    f"Ab ye commands use karo:\n"
+                    f"• `/install` — Python + Node.js install karo\n"
+                    f"• `/screen` — Screenshot\n"
+                    f"• `/cmd <command>` — Command run karo\n"
+                    f"• `/ping` — Status check"
+                )
+                log.info("RDP connected to %s:%s as %s", host, port, username)
+            else:
+                await msg.edit_text(f"❌ RDP connection failed. Credentials check karo.")
+        except Exception as e:
+            log.error("Connect error: %s", e, exc_info=True)
+            await msg.edit_text(f"❌ Error: `{e}`")
+        return
+
+    # Detect bare IP or IP:port → start connect flow
+    m = _IP_PORT_RE.match(text)
+    if not m:
+        return  # not an IP:port message — ignore
+
+    host = m.group(1)
+    port = int(m.group(2)) if m.group(2) else 3389
+
+    _conn_state[uid] = {"step": "ip", "host": host, "port": port, "prefilled": True}
+
+    await update.message.reply_text(
+        f"✅ Server: `{host}:{port}`\n\n"
+        "🔐 **Ab password bhej do:**"
+    )
+    log.info("Auto-detected IP:port %s:%s from message", host, port)
+
+
 # ──────────────────────────────────────────────
 # Main
 # ──────────────────────────────────────────────
@@ -462,7 +554,7 @@ def main():
     try:
         global _bot_app
         from telegram import Update
-        from telegram.ext import Application, CommandHandler, ContextTypes
+        from telegram.ext import Application, CommandHandler, MessageHandler, filters
 
         _bot_app = Application.builder().token(BOT_TOKEN).build()
 
@@ -473,6 +565,8 @@ def main():
         _bot_app.add_handler(CommandHandler("screen", screen_handler))
         _bot_app.add_handler(CommandHandler("cmd", cmd_handler))
         _bot_app.add_handler(CommandHandler("ping", ping_handler))
+        # Auto-detect bare IP:port messages → start connect flow
+        _bot_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, ip_port_message_handler))
 
         async def _error_handler(update: Update, context: ContextTypes.DEFAULT_TYPE, e: Exception):
             global _last_error

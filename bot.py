@@ -392,30 +392,40 @@ def start_health_server(port: int = 8080):
 def main():
     """Start the Telegram bot."""
     log.info("Starting DevBot...")
+    log.info("BOT_TOKEN set: %s", "yes" if BOT_TOKEN and len(BOT_TOKEN) > 10 else "NO!")
+    log.info("OWNER_ID: %s", OWNER_ID)
 
     # Start health check server first (keeps Render port open)
     health_port = int(os.getenv("PORT", "8080"))
     start_health_server(health_port)
+    log.info("Health server started on port %d", health_port)
 
-    global _bot_app
-    _bot_app = Application.builder().token(BOT_TOKEN).build()
+    try:
+        global _bot_app
+        _bot_app = Application.builder().token(BOT_TOKEN).build()
 
-    # Add handlers
-    _bot_app.add_handler(CommandHandler("connect", connect_handler))
-    _bot_app.add_handler(CommandHandler("disconnect", disconnect_handler))
-    _bot_app.add_handler(CommandHandler("install", install_handler))
-    _bot_app.add_handler(CommandHandler("screen", screen_handler))
-    _bot_app.add_handler(CommandHandler("cmd", cmd_handler))
-    _bot_app.add_handler(CommandHandler("ping", ping_handler))
+        # Add handlers
+        _bot_app.add_handler(CommandHandler("connect", connect_handler))
+        _bot_app.add_handler(CommandHandler("disconnect", disconnect_handler))
+        _bot_app.add_handler(CommandHandler("install", install_handler))
+        _bot_app.add_handler(CommandHandler("screen", screen_handler))
+        _bot_app.add_handler(CommandHandler("cmd", cmd_handler))
+        _bot_app.add_handler(CommandHandler("ping", ping_handler))
 
-    # Set up error handler
-    async def _error_handler(update: Update, context: ContextTypes.DEFAULT_TYPE, e: Exception):
-        log.error("Bot error: %s", e)
+        # Set up error handler
+        async def _error_handler(update: Update, context: ContextTypes.DEFAULT_TYPE, e: Exception):
+            log.error("Bot error: %s", e)
 
-    _bot_app.add_error_handler(_error_handler)
+        _bot_app.add_error_handler(_error_handler)
 
-    log.info("DevBot started — waiting for commands...")
-    _bot_app.run_polling()
+        log.info("DevBot started — waiting for commands...")
+        _bot_app.run_polling()
+    except Exception as e:
+        log.error("FATAL: Bot startup failed: %s", e, exc_info=True)
+        # Keep health server alive but log the crash clearly
+        while True:
+            time.sleep(30)
+            log.error("Bot still crashed — health server keeping port open")
 
 
 if __name__ == "__main__":

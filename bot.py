@@ -286,7 +286,10 @@ def main():
     _bot_app.add_handler(CommandHandler("ping", ping_handler))
 
     # Set up error handler
-    _bot_app.add_error_handler(lambda u, c, e: log.error("Bot error: %s", e))
+    async def _error_handler(update: Update, context: ContextTypes.DEFAULT_TYPE, e: Exception):
+        log.error("Bot error: %s", e)
+
+    _bot_app.add_error_handler(_error_handler)
 
     log.info("DevBot started — waiting for commands...")
     _bot_app.run_polling()

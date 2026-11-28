@@ -1,2 +1,62 @@
 HELLO_FROM_TEST 
 HELLO_FROM_TEST 
+200HELLO_FROM_RDP 
+STATUS: OK
+BOT_TOKEN: set
+OWNER_ID: 5206554804
+Bot app: built
+RDP session: ready
+Pinging 8.8.8.8 with 32 bytes of data:
+Reply from 8.8.8.8: bytes=32 time=3ms TTL=115
+
+Ping statistics for 8.8.8.8:
+    Packets: Sent = 1, Received = 1, Lost = 0 (0% loss),
+Approximate round trip times in milli-seconds:
+    Minimum = 3ms, Maximum = 3ms, Average = 3ms
+PING_OK 
+ Volume in drive C has no label.
+ Volume Serial Number is 3AD2-DB0E
+
+ Directory of C:\
+
+27/09/2025  01:21 PM            31,314 admn.log
+23/11/2026  07:59 PM            28,672 aguninst.log
+12/08/2026  01:26 PM    <DIR>          Amazon
+22/11/2026  12:45 AM    <DIR>          botsetup
+08/10/2026  05:10 PM            30,208 Copy of Copy of PROVIDENT FUND 25+.xls
+18/07/2026  05:01 PM               202 Create_Daily_Server_Reboot_Task.bat
+23/10/2026  04:07 PM             1,608 CSR.txt
+03/10/2025  02:36 PM    <DIR>          Data
+26/10/2026  02:57 PM    <DIR>          DOS2USBPDF
+21/09/2025  06:53 AM    <DIR>          inetpub
+23/11/2026  07:59 PM    <DIR>          logs
+23/11/2026  07:19 PM             1,408 native.log
+13/11/2026  05:51 PM    <DIR>          NECC_DEMO
+02/07/2026  01:06 PM        35,851,390 NECC_DEMO.rar
+02/07/2026  02:47 PM        35,851,390 NECC_DEMO_02072026.rar
+26/11/2026  01:25 PM    <DIR>          NECC_ERP
+01/01/2026  11:47 AM       106,894,204 NECC_ERP_01012026.rar
+04/07/2026  10:23 AM        32,830,519 NECC_ERP_04072026.rar
+05/08/2026  12:42 PM        28,193,940 NECC_ERP_05082026.rar
+17/10/2026  02:55 PM    <DIR>          NECC_ERP_2022
+22/09/2025  04:45 PM        94,117,474 NECC_ERP_22092025.rar
+24/10/2026  08:58 PM             1,636 newcsr.txt
+08/05/2021  01:50 PM    <DIR>          PerfLogs
+15/11/2026  07:25 PM    <DIR>          portapps
+20/08/2026  06:28 PM             1,913 Print.txt
+23/11/2026  10:12 AM    <DIR>          Program Files
+27/09/2025  11:43 PM    <DIR>          Program Files (x86)
+17/07/2026  04:51 PM    <DIR>          python_files
+15/06/2026  12:03 PM    <DIR>          rptLoadingSheet
+04/08/2026  02:58 PM    <DIR>          shinzu-bot-backup
+29/10/2026  10:41 AM    <DIR>          SSL New 2026_1793174370_6ae1ab620878c
+28/10/2026  05:34 PM            32,503 SSL New 2026_1793174370_6ae1ab620878c.zip
+24/08/2026  12:38 AM    <DIR>          temp
+28/11/2026  09:48 PM    <DIR>          test_upload
+29/11/2026  12:23 AM    <DIR>          Users
+23/11/2026  08:01 PM    <DIR>          Windows
+              15 File(s)    333,868,381 bytes
+              21 Dir(s)  101,794,660,352 bytes free
+NECCAPPNOIDA
+SECOND_OK 
+DONE_OK  

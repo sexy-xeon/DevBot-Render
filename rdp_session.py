@@ -412,33 +412,91 @@ class RDPSession:
             timeout=timeout + 30
         )
 
+    async def _prewake(self, timeout: float = 10.0):
+        """Hit the health endpoint to wake up the Render service before sending a command."""
+        health_url = self._callback_url.rsplit("/", 1)[0] + "/"
+        try:
+            await asyncio.get_event_loop().run_in_executor(
+                None, self._http_get, health_url, timeout
+            )
+            log.debug("Pre-wake sent to %s", health_url)
+        except Exception as e:
+            log.debug("Pre-wake failed (will try anyway): %s", e)
+
+    @staticmethod
+    def _http_get(url: str, timeout: float):
+        import urllib.request
+        try:
+            req = urllib.request.Request(url, method="GET")
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+        except Exception:
+            return None
+
+    async def _ensure_helper_script(self):
+        """Download the helper script to the RDP machine (once per session)."""
+        if getattr(self, "_helper_ready", False):
+            return
+        conn = self._conn
+        helper_url = self._callback_url.rsplit("/", 1)[0] + "/helper.ps1"
+        helper_path = "C:\\devbot_helper.ps1"
+
+        # Type: curl.exe -s -o C:\devbot_helper.ps1 <helper_url>
+        cmd = f'curl.exe -s -o {helper_path} {helper_url}'
+        await self._type_async(cmd, enter=True, char_delay=0.05)
+        await asyncio.sleep(3)
+
+        # Verify download succeeded
+        check = f'if exist {helper_path} echo OK'
+        await self._type_async(check, enter=True, char_delay=0.05)
+        await asyncio.sleep(2)
+
+        # Read clipboard to check (clipboard works for first command after connect)
+        result = await conn.get_current_clipboard_text()
+        if "OK" in result:
+            self._helper_ready = True
+            log.info("Helper script downloaded to RDP machine")
+        else:
+            log.warning("Helper script download may have failed, will retry per command")
+            self._helper_ready = False
+
     async def _run_command_async(self, command, timeout):
         conn = self._conn
         callback_url = self._callback_url
 
+        # Pre-wake the Render service so the callback can be received
+        await self._prewake(timeout=8.0)
+
+        # Ensure helper script is on the RDP machine
+        try:
+            await self._ensure_helper_script()
+        except Exception as e:
+            log.debug("Helper script ensure failed: %s", e)
+
         # Escape the command for PowerShell
         safe_cmd = command.replace("'", "''")
 
-        # Use a unique temp file to avoid conflicts
-        temp_file = f"C:\\devbot_tmp_{int(time.time()*1000)}.txt"
-
-        # PowerShell script: run command, write output to temp file,
-        # then use curl.exe to POST it to the callback URL.
-        # curl.exe is available on Windows 10/11 and Server 2016+.
-        # Using --data-binary @file avoids encoding issues with base64.
-        ps_script = (
-            f"$out = & {{ {safe_cmd} }} 2>&1 | Out-String; "
-            f"[IO.File]::WriteAllText('{temp_file}', $out); "
-            f"curl.exe -s -X POST -H 'Content-Type: text/plain' "
-            f"--data-binary @'{temp_file}' '{callback_url}'; "
-            f"Remove-Item '{temp_file}' -ErrorAction SilentlyContinue"
-        )
-
-        # Type: powershell -NoProfile -Command "<script>"
-        full_cmd = f"powershell -NoProfile -Command \"{ps_script}\""
-
         # Drain any stale results
         _callback_handler.drain()
+
+        # Method 1: Use helper script (preferred)
+        if getattr(self, "_helper_ready", False):
+            helper_path = "C:\\devbot_helper.ps1"
+            full_cmd = (
+                f'powershell -NoProfile -ExecutionPolicy Bypass -File {helper_path} '
+                f'-cmd "{safe_cmd}" -url "{callback_url}"'
+            )
+        else:
+            # Method 2: Inline PowerShell with curl.exe (fallback)
+            temp_file = f"C:\\devbot_tmp_{int(time.time()*1000)}.txt"
+            ps_script = (
+                f"$out = & {{ {safe_cmd} }} 2>&1 | Out-String; "
+                f"[IO.File]::WriteAllText('{temp_file}', $out); "
+                f"curl.exe -s -X POST -H 'Content-Type: text/plain' "
+                f"--data-binary @'{temp_file}' '{callback_url}'; "
+                f"Remove-Item '{temp_file}' -ErrorAction SilentlyContinue"
+            )
+            full_cmd = f'powershell -NoProfile -Command "{ps_script}"'
 
         # Type the command
         await self._type_async(full_cmd, enter=True, char_delay=0.05)
@@ -447,5 +505,25 @@ class RDPSession:
         result = _callback_handler.get(timeout=timeout)
         if result:
             return result.strip()
+
+        # Callback failed — try clipboard fallback (works for first command after connect/reconnect)
+        log.warning("Callback timed out, trying clipboard fallback...")
+        return await self._clipboard_fallback(command, timeout)
+
+    async def _clipboard_fallback(self, command, timeout):
+        """Fallback: use clipboard for command output (works after fresh connect/reconnect)."""
+        conn = self._conn
+        cmd_str = f"{command} | clip"
+
+        # Read clipboard before
+        before = (await conn.get_current_clipboard_text()).strip()
+
+        for attempt in range(3):
+            await self._type_async(cmd_str, enter=True, char_delay=0.1)
+            await asyncio.sleep(4.0)
+            result = (await conn.get_current_clipboard_text()).strip()
+            if result and result != before:
+                return result
+            await asyncio.sleep(1.0)
 
         return ""

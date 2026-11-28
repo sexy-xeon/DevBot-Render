@@ -69,8 +69,21 @@ _setup_state = {}  # user_id → {"runtime": "python"|"node", "repo_url":, "dir"
 # Health check HTTP server (keeps Render port open)
 # ──────────────────────────────────────────────
 
+# PowerShell helper script — downloaded to the RDP machine on first connect.
+# Runs a command, captures output, and POSTs it back to the callback URL.
+HELPER_SCRIPT = r"""param([string]$cmd, [string]$url)
+$out = & $cmd 2>&1 | Out-String
+$b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($out))
+try {
+    Invoke-RestMethod -Uri $url -Method Post -Body $b64 -ContentType 'text/plain' -TimeoutSec 120
+} catch {
+    $null
+}
+"""
+
+
 class _CombinedHandler(BaseHTTPRequestHandler):
-    """Combined handler — health check (GET) + RDP callback (POST /cmd)."""
+    """Combined handler — health check (GET) + RDP callback (POST /cmd) + helper script (GET /helper.ps1)."""
 
     def do_GET(self):
         if self.path == "/" or self.path == "/health":
@@ -87,6 +100,11 @@ class _CombinedHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "text/plain")
             self.end_headers()
             self.wfile.write(body)
+        elif self.path == "/helper.ps1":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(HELPER_SCRIPT.encode("utf-8"))
         else:
             self.send_response(404)
             self.end_headers()

@@ -337,6 +337,23 @@ async def ip_port_message_handler(update, context):
     uid = update.effective_user.id
     text = update.message.text.strip() if update.message and update.message.text else ""
 
+    # If user is in setup flow waiting for runtime choice, treat bare text as runtime
+    if uid in _setup_state and _setup_state[uid].get("runtime") == "pending":
+        rt = text.lower()
+        if rt in ("python", "node"):
+            await setup_handler(update, context)
+        else:
+            await update.message.reply_text(
+                "Kuch sahi select karo: `python` ya `node`"
+            )
+        return
+
+    # If user is in setup flow waiting for repo URL
+    if uid in _setup_state and _setup_state[uid].get("runtime") in ("python", "node") \
+            and _setup_state[uid].get("repo_url") is None:
+        await setup_handler(update, context)
+        return
+
     # If user is in username step, treat any bare text as username
     if uid in _conn_state and _conn_state[uid]["step"] == "user":
         state = _conn_state[uid]

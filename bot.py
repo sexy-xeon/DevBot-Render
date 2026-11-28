@@ -951,15 +951,58 @@ async def screen_handler(update, context):
 
 
 async def ping_handler(update, context):
-    """/ping — Check RDP session status."""
+    """/ping — Check RDP session status with live latency measurement."""
     if not _is_owner(update.effective_user.id):
         await update.message.reply_text("🚫 This bot is for the owner only.")
         return
 
-    if _rdp_session is not None and _rdp_session.is_ready:
-        await update.message.reply_text("✅ RDP session alive — ready")
-    else:
+    if _rdp_session is None or not _rdp_session.is_ready:
         await update.message.reply_text("ℹ️ RDP session not connected — run /connect")
+        return
+
+    # Measure live latency by running a quick echo command via the RDP session
+    msg = await update.message.reply_text("📡 Measuring RDP latency...")
+    t0 = time.time()
+    try:
+        rdp = get_rdp_session()
+        result = await asyncio.get_event_loop().run_in_executor(
+            None, rdp.run_command, "echo PING_OK", 15
+        )
+        elapsed = (time.time() - t0) * 1000
+
+        if "PING_OK" in result:
+            # Latency quality
+            if elapsed < 500:
+                quality = "🟢 Excellent"
+            elif elapsed < 1500:
+                quality = "🟡 Good"
+            elif elapsed < 3000:
+                quality = "🟠 Moderate"
+            else:
+                quality = "🔴 Slow"
+
+            await msg.edit_text(
+                f"✅ **RDP Live**\n\n"
+                f"📍 Server: `{rdp._host}:{rdp._port}`\n"
+                f"📡 Latency: **{int(elapsed)} ms**\n"
+                f"📊 Quality: {quality}\n"
+                f"🔌 Session: connected & ready"
+            )
+        else:
+            await msg.edit_text(
+                f"⚠️ **RDP Live**\n\n"
+                f"📍 Server: `{rdp._host}:{rdp._port}`\n"
+                f"📡 Latency: **{int((time.time() - t0) * 1000)} ms**\n"
+                f"⚠️ Session connected but command output delayed — clipboard chain may need refresh"
+            )
+    except Exception as e:
+        elapsed = (time.time() - t0) * 1000
+        await msg.edit_text(
+            f"❌ **RDP Ping failed**\n\n"
+            f"📍 Server: `{rdp._host}:{rdp._port if hasattr(rdp, '_port') else '?'}`\n"
+            f"⏱️ Time: {int(elapsed)} ms\n"
+            f"❌ Error: `{e}`"
+        )
 
 
 async def help_handler(update, context):

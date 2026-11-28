@@ -868,10 +868,40 @@ async def cmd_handler(update, context):
         return
 
     if not context.args:
-        await update.message.reply_text("Usage: `/cmd <command>`")
+        await update.message.reply_text("Usage: `/cmd <command>`\n\n💡 Tip: You can also just type the command directly — no `/cmd` prefix needed.")
         return
 
     command = " ".join(context.args)
+    await _run_remote_command(update, command)
+
+
+async def bare_command_handler(update, context):
+    """Auto-detect bare text → run as a command on the RDP machine (cmd mode)."""
+    if not _is_owner(update.effective_user.id):
+        return
+
+    # Don't intercept if in a pending connect/setup flow
+    uid = update.effective_user.id
+    if uid in _conn_state or uid in _setup_state:
+        return
+
+    # Don't intercept if it looks like an IP:port (that starts connect flow)
+    text = update.message.text.strip() if update.message and update.message.text else ""
+    if not text or text.startswith("/"):
+        return
+
+    # Don't intercept if it matches IP:port pattern
+    if _IP_PORT_RE.match(text):
+        return
+
+    # If RDP is connected, treat any bare text as a command
+    rdp = get_rdp_session()
+    if rdp.is_ready:
+        await _run_remote_command(update, text)
+
+
+async def _run_remote_command(update, command):
+    """Execute a command on the RDP machine and reply with the result."""
     msg = await update.message.reply_text(f"⏳ Running: `{command}`...")
 
     try:
@@ -887,7 +917,7 @@ async def cmd_handler(update, context):
         if result.strip():
             await msg.edit_text(f"✅ **Result:**\n```\n{result[:500]}\n```")
         else:
-            await msg.edit_text("❌ Empty output (RDP clipboard notification chain may have stalled).")
+            await msg.edit_text("❌ Empty output.")
     except Exception as e:
         log.error("Cmd error: %s", e, exc_info=True)
         await msg.edit_text(f"❌ Error: `{e}`")
@@ -993,6 +1023,8 @@ def main():
         _bot_app.add_handler(CallbackQueryHandler(runtime_callback))
         # Auto-detect bare IP:port messages
         _bot_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, ip_port_message_handler))
+        # Auto-detect bare text → run as command on RDP (cmd mode, no /cmd prefix needed)
+        _bot_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, bare_command_handler))
 
         async def _error_handler(update: Update, context, e: Exception):
             global _last_error

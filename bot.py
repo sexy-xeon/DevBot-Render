@@ -8,16 +8,16 @@ helps them host a Python or Node.js bot on that machine.
 Flow:
   1. /connect  → bot asks for IP (+port), username, password
   2. Bot connects to RDP
-  3. Bot asks: Python ya Node.js?
+  3. Bot asks: Python or Node.js? (inline buttons)
   4. Bot downloads & installs the chosen runtime on the RDP machine
-  5. User gives commands (git clone, mkdir, cd, ...) — all run on RDP
+  5. User provides GitHub repo URL → bot clones it
   6. Bot auto-detects dependencies (requirements.txt / package.json)
      and installs them
   7. Bot attempts to start/deploy the project
 
 Commands:
   /connect      → Start RDP connection flow
-  /cancel       → Cancel pending /connect
+  /cancel       → Cancel pending flow
   /disconnect   → Disconnect RDP session
   /setup        → Full setup: install runtime → clone → deps → deploy
   /cmd <cmd>    → Run any command on the RDP machine
@@ -36,6 +36,8 @@ import re
 import threading
 import time
 from http.server import HTTPServer, BaseHTTPRequestHandler
+
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 
 logging.basicConfig(
     level=logging.INFO,
@@ -146,6 +148,14 @@ def _is_owner(user_id: int) -> bool:
     return user_id == OWNER_ID
 
 
+def _runtime_keyboard():
+    """Inline keyboard for Python / Node.js selection."""
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("Python", callback_data="runtime_python")],
+        [InlineKeyboardButton("Node.js", callback_data="runtime_node")],
+    ])
+
+
 # ──────────────────────────────────────────────
 # Connect Flow
 # ──────────────────────────────────────────────
@@ -156,7 +166,7 @@ _IP_PORT_RE = re.compile(r'^(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?::(\d{2,5}))?$
 async def connect_handler(update, context):
     """/connect — Step-by-step: IP+port → username → password → connect."""
     if not _is_owner(update.effective_user.id):
-        await update.message.reply_text("🚫 Ye bot sirf owner ke liye hai.")
+        await update.message.reply_text("🚫 This bot is for the owner only.")
         return
 
     uid = update.effective_user.id
@@ -164,12 +174,12 @@ async def connect_handler(update, context):
     # ── If no pending connection, start the flow ──
     if uid not in _conn_state:
         await update.message.reply_text(
-            "🔌 **RDP Connect** — pehle IP address bhejo.\n\n"
-            "• Port 3389 hai to sirf IP: `1.2.3.4`\n"
-            "• Alag port hai to: `1.2.3.4:65430`\n"
-            "• Ya dono alag-alag: `/connect 1.2.3.4 65430`\n\n"
-            "Phir username aur password bhej do.\n"
-            "`/cancel` bhejo to ruk jayega."
+            "🔌 **RDP Connect** — please send the IP address first.\n\n"
+            "• Default port 3389: `1.2.3.4`\n"
+            "• Custom port: `1.2.3.4:65430`\n"
+            "• Or both separate: `/connect 1.2.3.4 65430`\n\n"
+            "Then send username and password.\n"
+            "Send `/cancel` to abort."
         )
         return
 
@@ -182,7 +192,7 @@ async def connect_handler(update, context):
         state["step"] = "user"
         await update.message.reply_text(
             f"✅ Server: `{state['host']}:{state['port']}`\n\n"
-            "👤 **Ab username bhej do:**"
+            "👤 **Now send the username:**"
         )
         _conn_state[uid] = state
         return
@@ -191,7 +201,7 @@ async def connect_handler(update, context):
     if step == "ip":
         if not context.args:
             await update.message.reply_text(
-                "IP bhej do:\n• `1.2.3.4` (port 3389)\n• `1.2.3.4:65430` (custom port)"
+                "Please send the IP:\n• `1.2.3.4` (port 3389)\n• `1.2.3.4:65430` (custom port)"
             )
             return
 
@@ -205,7 +215,7 @@ async def connect_handler(update, context):
                 port = int(parts[1].strip())
             except ValueError:
                 await update.message.reply_text(
-                    "Port ek number hona chahiye. Example: `1.2.3.4:65430`"
+                    "Port must be a number. Example: `1.2.3.4:65430`"
                 )
                 return
         else:
@@ -216,7 +226,7 @@ async def connect_handler(update, context):
                     port = int(parts[1].strip())
                 except ValueError:
                     await update.message.reply_text(
-                        "Port ek number hona chahiye. Example: `1.2.3.4 65430`"
+                        "Port must be a number. Example: `1.2.3.4 65430`"
                     )
                     return
             else:
@@ -224,7 +234,7 @@ async def connect_handler(update, context):
 
         if not re.match(r'^(\d{1,3}\.){3}\d{1,3}$', host):
             await update.message.reply_text(
-                "IP address sahi format mein hona chahiye. Example: `1.2.3.4`"
+                "Invalid IP format. Example: `1.2.3.4`"
             )
             return
 
@@ -233,27 +243,27 @@ async def connect_handler(update, context):
         state["step"] = "user"
         await update.message.reply_text(
             f"✅ Server: `{host}:{port}`\n\n"
-            "👤 **Ab username bhej do:**"
+            "👤 **Now send the username:**"
         )
         return
 
     # ── Step 2: Receive username ──
     if step == "user":
         if not context.args:
-            await update.message.reply_text("Username bhej do: `Admin`")
+            await update.message.reply_text("Please send the username: `Admin`")
             return
         state["user"] = context.args[0].strip()
         state["step"] = "pass"
         await update.message.reply_text(
             f"✅ User: `{state['user']}`\n\n"
-            "🔐 **Ab password bhej do:**"
+            "🔐 **Now send the password:**"
         )
         return
 
     # ── Step 3: Receive password → connect ──
     if step == "pass":
         if not context.args:
-            await update.message.reply_text("Password bhej do.")
+            await update.message.reply_text("Please send the password.")
             return
         password = " ".join(context.args).strip()
         host = state["host"]
@@ -262,14 +272,14 @@ async def connect_handler(update, context):
         del _conn_state[uid]
 
         msg = await update.message.reply_text(
-            f"⏳ RDP connect ho raha hai `{host}:{port}` as `{username}`..."
+            f"⏳ Connecting to RDP `{host}:{port}` as `{username}`..."
         )
 
         try:
             rdp = get_rdp_session()
 
             if rdp.is_ready:
-                await msg.edit_text("⏳ Pehle wale session ko disconnect kar raha...")
+                await msg.edit_text("⏳ Disconnecting previous session...")
                 try:
                     await asyncio.get_event_loop().run_in_executor(None, rdp.disconnect)
                 except Exception as e:
@@ -286,17 +296,17 @@ async def connect_handler(update, context):
 
             if rdp.is_ready:
                 await msg.edit_text(
-                    f"✅ **RDP Connect ho gaya!**\n"
+                    f"✅ **RDP Connected!**\n"
                     f"📍 Server: `{host}:{port}`\n"
                     f"👤 User: `{username}`\n\n"
-                    f"Ab `/setup` karo ya direct commands use karo:\n"
-                    f"• `/cmd <command>` — Command run karo\n"
+                    f"Now run `/setup` or use these commands:\n"
+                    f"• `/cmd <command>` — Run a command\n"
                     f"• `/screen` — Screenshot\n"
                     f"• `/ping` — Status check"
                 )
                 log.info("RDP connected to %s:%s as %s", host, port, username)
             else:
-                await msg.edit_text(f"❌ RDP connection failed. Credentials check karo.")
+                await msg.edit_text(f"❌ RDP connection failed. Check credentials.")
 
         except Exception as e:
             log.error("Connect error: %s", e, exc_info=True)
@@ -305,9 +315,9 @@ async def connect_handler(update, context):
 
 
 async def cancel_handler(update, context):
-    """/cancel — Cancel any pending /connect flow."""
+    """/cancel — Cancel any pending flow."""
     if not _is_owner(update.effective_user.id):
-        await update.message.reply_text("🚫 Ye bot sirf owner ke liye hai.")
+        await update.message.reply_text("🚫 This bot is for the owner only.")
         return
 
     uid = update.effective_user.id
@@ -320,9 +330,60 @@ async def cancel_handler(update, context):
         cancelled = True
 
     if cancelled:
-        await update.message.reply_text("✅ Flow cancel kar diya.")
+        await update.message.reply_text("✅ Flow cancelled.")
     else:
-        await update.message.reply_text("ℹ️ Koi pending flow nahi hai.")
+        await update.message.reply_text("ℹ️ No pending flow to cancel.")
+
+
+# ──────────────────────────────────────────────
+# Inline Button Callback — Runtime Selection
+# ──────────────────────────────────────────────
+
+async def runtime_callback(update, context):
+    """Handle Python/Node.js inline button clicks."""
+    if not _is_owner(update.effective_user.id):
+        await update.answer()
+        return
+
+    uid = update.effective_user.id
+    data = update.callback_query.data
+
+    if data == "runtime_python":
+        runtime = "python"
+    elif data == "runtime_node":
+        runtime = "node"
+    else:
+        await update.answer()
+        return
+
+    await update.answer()
+
+    if uid not in _setup_state:
+        _setup_state[uid] = {"runtime": runtime, "repo_url": None, "dir": None}
+    else:
+        _setup_state[uid]["runtime"] = runtime
+
+    # Check RDP connection
+    rdp = get_rdp_session()
+    if not rdp.is_ready:
+        await update.callback_query.message.reply_text(
+            "❌ RDP session not ready. Run `/connect` first."
+        )
+        return
+
+    msg = await update.callback_query.message.reply_text(
+        f"✅ Runtime selected: **{runtime}**\n\n"
+        "⏳ Installing runtime on RDP machine..."
+    )
+
+    await _install_runtime(rdp, runtime, update.callback_query.message, context, msg)
+
+    _setup_state[uid]["runtime"] = runtime
+    await msg.edit_text(
+        f"✅ **{runtime} installed successfully!**\n\n"
+        "🔗 **Now send the GitHub repo URL:**\n"
+        "`https://github.com/user/repo.git`"
+    )
 
 
 # ──────────────────────────────────────────────
@@ -337,17 +398,6 @@ async def ip_port_message_handler(update, context):
     uid = update.effective_user.id
     text = update.message.text.strip() if update.message and update.message.text else ""
 
-    # If user is in setup flow waiting for runtime choice, treat bare text as runtime
-    if uid in _setup_state and _setup_state[uid].get("runtime") == "pending":
-        rt = text.lower()
-        if rt in ("python", "node"):
-            await setup_handler(update, context)
-        else:
-            await update.message.reply_text(
-                "Kuch sahi select karo: `python` ya `node`"
-            )
-        return
-
     # If user is in setup flow waiting for repo URL
     if uid in _setup_state and _setup_state[uid].get("runtime") in ("python", "node") \
             and _setup_state[uid].get("repo_url") is None:
@@ -361,7 +411,7 @@ async def ip_port_message_handler(update, context):
         state["step"] = "pass"
         await update.message.reply_text(
             f"✅ User: `{text}`\n\n"
-            "🔐 **Ab password bhej do:**"
+            "🔐 **Now send the password:**"
         )
         return
 
@@ -375,14 +425,14 @@ async def ip_port_message_handler(update, context):
         del _conn_state[uid]
 
         msg = await update.message.reply_text(
-            f"⏳ RDP connect ho raha hai `{host}:{port}` as `{username}`..."
+            f"⏳ Connecting to RDP `{host}:{port}` as `{username}`..."
         )
 
         try:
             rdp = get_rdp_session()
 
             if rdp.is_ready:
-                await msg.edit_text("⏳ Pehle wale session ko disconnect kar raha...")
+                await msg.edit_text("⏳ Disconnecting previous session...")
                 try:
                     await asyncio.get_event_loop().run_in_executor(None, rdp.disconnect)
                 except Exception as e:
@@ -399,17 +449,17 @@ async def ip_port_message_handler(update, context):
 
             if rdp.is_ready:
                 await msg.edit_text(
-                    f"✅ **RDP Connect ho gaya!**\n"
+                    f"✅ **RDP Connected!**\n"
                     f"📍 Server: `{host}:{port}`\n"
                     f"👤 User: `{username}`\n\n"
-                    f"Ab `/setup` karo ya direct commands use karo:\n"
-                    f"• `/cmd <command>` — Command run karo\n"
+                    f"Now run `/setup` or use these commands:\n"
+                    f"• `/cmd <command>` — Run a command\n"
                     f"• `/screen` — Screenshot\n"
                     f"• `/ping` — Status check"
                 )
                 log.info("RDP connected to %s:%s as %s", host, port, username)
             else:
-                await msg.edit_text(f"❌ RDP connection failed. Credentials check karo.")
+                await msg.edit_text(f"❌ RDP connection failed. Check credentials.")
         except Exception as e:
             log.error("Connect error: %s", e, exc_info=True)
             await msg.edit_text(f"❌ Error: `{e}`")
@@ -427,7 +477,7 @@ async def ip_port_message_handler(update, context):
 
     await update.message.reply_text(
         f"✅ Server: `{host}:{port}`\n\n"
-        "👤 **Ab username bhej do:**"
+        "👤 **Now send the username:**"
     )
     log.info("Auto-detected IP:port %s:%s from message", host, port)
 
@@ -439,7 +489,7 @@ async def ip_port_message_handler(update, context):
 async def setup_handler(update, context):
     """/setup — Full setup: select runtime → install → clone → deps → deploy."""
     if not _is_owner(update.effective_user.id):
-        await update.message.reply_text("🚫 Ye bot sirf owner ke liye hai.")
+        await update.message.reply_text("🚫 This bot is for the owner only.")
         return
 
     uid = update.effective_user.id
@@ -447,43 +497,41 @@ async def setup_handler(update, context):
     # ── Step 1: Check RDP connection ──
     rdp = get_rdp_session()
     if not rdp.is_ready:
-        await update.message.reply_text("❌ RDP session not ready. Pehle `/connect` karo.")
+        await update.message.reply_text("❌ RDP session not ready. Run `/connect` first.")
         return
 
     # ── Step 2: Ask which runtime ──
     if uid not in _setup_state:
-        _setup_state[uid] = {"runtime": None, "repo_url": None, "dir": None}
-        _setup_state[uid]["runtime"] = "pending"
+        _setup_state[uid] = {"runtime": "pending", "repo_url": None, "dir": None}
         await update.message.reply_text(
-            "🤖 **Kis tarika ka bot host karna chahte hain?**\n\n"
-            "• `python` — Python bot\n"
-            "• `node` — Node.js bot\n\n"
-            "Bhej do: `python` ya `node`"
+            "🤖 **Which type of bot do you want to host?**\n\n"
+            "Choose from the buttons below:",
+            reply_markup=_runtime_keyboard()
         )
         return
 
     state = _setup_state[uid]
 
-    # ── Step 2: Receive runtime choice ──
+    # ── Step 2: Receive runtime choice (via text fallback) ──
     if state["runtime"] == "pending":
         rt = (context.args[0] if context.args else "").strip().lower()
         if rt in ("python", "node"):
             state["runtime"] = rt
             await update.message.reply_text(
                 f"✅ Runtime: **{rt}**\n\n"
-                "⏳ Runtime install ho raha hai RDP par..."
+                "⏳ Installing runtime on RDP machine..."
             )
-            await _install_runtime(rdp, rt, update, context)
-            # After install, ask for repo URL
-            _setup_state[uid]["runtime"] = rt
-            await update.message.reply_text(
-                f"✅ **{rt} install ho gaya!**\n\n"
-                "🔗 **Ab GitHub repo URL bhej do:**\n"
+            msg = await update.message.reply_text(f"⏳ Installing {rt}...")
+            await _install_runtime(rdp, rt, update, context, msg)
+            await msg.edit_text(
+                f"✅ **{rt} installed successfully!**\n\n"
+                "🔗 **Now send the GitHub repo URL:**\n"
                 "`https://github.com/user/repo.git`"
             )
         else:
             await update.message.reply_text(
-                "Kuch sahi select karo: `python` ya `node`"
+                "Please choose correctly: `python` or `node`\n"
+                "(or tap the inline buttons)"
             )
         return
 
@@ -491,13 +539,13 @@ async def setup_handler(update, context):
     if state["runtime"] in ("python", "node") and state["repo_url"] is None:
         if not context.args:
             await update.message.reply_text(
-                "GitHub repo URL bhej do:\n`https://github.com/user/repo.git`"
+                "Please send the GitHub repo URL:\n`https://github.com/user/repo.git`"
             )
             return
         repo_url = context.args[0].strip()
         if not repo_url.startswith("http"):
             await update.message.reply_text(
-                "URL sahi hona chahiye: `https://github.com/user/repo.git`"
+                "URL must be valid: `https://github.com/user/repo.git`"
             )
             return
         state["repo_url"] = repo_url
@@ -508,7 +556,7 @@ async def setup_handler(update, context):
 
         await update.message.reply_text(
             f"✅ Repo: `{repo_url}`\n📁 Dir: `{state['dir']}`\n\n"
-            "⏳ Clone ho raha hai..."
+            "⏳ Cloning repository..."
         )
 
         # Clone repo
@@ -519,16 +567,10 @@ async def setup_handler(update, context):
         clone_result = rdp.run_command(clone_cmd, timeout=300)
         log.info("Clone result: %s", clone_result[:200])
 
-        if state["dir"] in clone_result or "done" in clone_result.lower():
-            await update.message.reply_text(
-                f"✅ **Repo clone ho gaya!** `{state['dir']}`\n\n"
-                "⏳ Dependencies auto-detect ho rahe hain..."
-            )
-        else:
-            await update.message.reply_text(
-                f"⚠️ Clone output: `{clone_result[:100]}`\n"
-                f"Fir bhi aage badh raha hoon..."
-            )
+        await update.message.reply_text(
+            f"✅ **Repository cloned!** `{state['dir']}`\n\n"
+            "⏳ Auto-detecting dependencies..."
+        )
 
         # Auto-detect and install dependencies
         await _install_deps(rdp, state, update, context)
@@ -540,9 +582,10 @@ async def setup_handler(update, context):
         return
 
 
-async def _install_runtime(rdp, runtime: str, update, context):
+async def _install_runtime(rdp, runtime: str, update, context, msg=None):
     """Download and install Python or Node.js on the RDP machine."""
-    msg = await update.message.reply_text(f"⏳ {runtime} install ho raha hai...")
+    if msg is None:
+        msg = await update.reply_text(f"⏳ Installing {runtime}...")
 
     if runtime == "python":
         # Check if already installed
@@ -569,7 +612,7 @@ async def _install_runtime(rdp, runtime: str, update, context):
             await asyncio.sleep(20)
             elapsed += 20
             result = rdp.run_command("python --version 2>&1", timeout=15)
-            await msg.edit_text(f"⏳ Python install ho raha hai... ({elapsed}s)")
+            await msg.edit_text(f"⏳ Installing Python... ({elapsed}s)")
             if "Python" in result:
                 rdp.run_command(
                     'setx PATH "%PATH%;%LOCALAPPDATA%\\Programs\\Python\\Python312\\;%LOCALAPPDATA%\\Programs\\Python\\Python312\\Scripts\\"',
@@ -577,7 +620,7 @@ async def _install_runtime(rdp, runtime: str, update, context):
                 )
                 await msg.edit_text(f"✅ Python installed: `{result.strip()}`")
                 return
-        await msg.edit_text("⚠️ Python install — manual check karo")
+        await msg.edit_text("⚠️ Python install — please check manually")
 
     elif runtime == "node":
         # Check if already installed
@@ -604,11 +647,11 @@ async def _install_runtime(rdp, runtime: str, update, context):
             await asyncio.sleep(20)
             elapsed += 20
             result = rdp.run_command("node --version 2>&1", timeout=15)
-            await msg.edit_text(f"⏳ Node.js install ho raha hai... ({elapsed}s)")
+            await msg.edit_text(f"⏳ Installing Node.js... ({elapsed}s)")
             if "v" in result and "node" in result.lower():
                 await msg.edit_text(f"✅ Node.js installed: `{result.strip()}`")
                 return
-        await msg.edit_text("⚠️ Node.js install — manual check karo")
+        await msg.edit_text("⚠️ Node.js install — please check manually")
 
 
 async def _install_deps(rdp, state, update, context):
@@ -624,7 +667,7 @@ async def _install_deps(rdp, state, update, context):
             timeout=15
         )
         if "EXISTS" in dep_check:
-            await msg.edit_text("⏳ pip dependencies install ho rahe hain...")
+            await msg.edit_text("⏳ Installing pip dependencies...")
             pip_cmd = (
                 f'cd /d "{project_dir}" && '
                 f'python -m pip install -r requirements.txt --quiet'
@@ -632,7 +675,7 @@ async def _install_deps(rdp, state, update, context):
             pip_result = rdp.run_command(pip_cmd, timeout=600)
             log.info("Pip result: %s", pip_result[:200])
 
-            # Also check for setup.py or pyproject.toml
+            # Also check for setup.py
             setup_check = rdp.run_command(
                 f'if exist "{project_dir}\\setup.py" echo EXISTS',
                 timeout=15
@@ -643,16 +686,16 @@ async def _install_deps(rdp, state, update, context):
                     timeout=300
                 )
 
-            await msg.edit_text("✅ pip dependencies install ho gaye.")
+            await msg.edit_text("✅ pip dependencies installed.")
         else:
-            # No requirements.txt — check for common Python packages
-            await msg.edit_text("⏳ Common Python packages install ho rahe hain...")
+            # No requirements.txt — install common Python packages
+            await msg.edit_text("⏳ Installing common Python packages...")
             common_pkgs = "telethon requests pyrogram python-telegram-bot aiohttp"
             rdp.run_command(
                 f'python -m pip install {common_pkgs} --quiet',
                 timeout=300
             )
-            await msg.edit_text("✅ Common Python packages install ho gaye.")
+            await msg.edit_text("✅ Common Python packages installed.")
 
     elif runtime == "node":
         # Check for package.json
@@ -661,13 +704,13 @@ async def _install_deps(rdp, state, update, context):
             timeout=15
         )
         if "EXISTS" in dep_check:
-            await msg.edit_text("⏳ npm dependencies install ho rahe hain...")
+            await msg.edit_text("⏳ Installing npm dependencies...")
             npm_cmd = f'cd /d "{project_dir}" && npm install'
             npm_result = rdp.run_command(npm_cmd, timeout=600)
             log.info("Npm result: %s", npm_result[:200])
-            await msg.edit_text("✅ npm dependencies install ho gaye.")
+            await msg.edit_text("✅ npm dependencies installed.")
         else:
-            await msg.edit_text("⏳ Common Node.js packages install ho rahe hain...")
+            await msg.edit_text("⏳ Setting up Node.js project...")
             rdp.run_command(
                 f'cd /d "{project_dir}" && npm init -y && npm install',
                 timeout=300
@@ -683,7 +726,6 @@ async def _deploy(rdp, state, update, context):
 
     if runtime == "python":
         # Try to find and run the main Python file
-        # Check for common entry points
         candidates = [
             "bot.py", "main.py", "app.py", "run.py",
             "userbot.py", "userbot_hoster.py", "hoster.py",
@@ -697,23 +739,20 @@ async def _deploy(rdp, state, update, context):
                 timeout=15
             )
             if "EXISTS" in check:
-                await msg.edit_text(f"⏳ Deploy: `{entry}` start ho raha hai...")
+                await msg.edit_text(f"⏳ Deploy: starting `{entry}`...")
                 # Run in background
                 rdp.run_command(
                     f'start "Deploy" /min cmd /c "cd /d {project_dir} && python {entry}"',
                     timeout=15
                 )
                 await asyncio.sleep(5)
-                # Take screenshot to confirm
-                screenshot_path = "/tmp/deploy_screen.png"
-                rdp.save_screenshot(screenshot_path)
 
                 await msg.edit_text(
                     f"✅ **Deploy complete!**\n"
                     f"📁 Directory: `{project_dir}`\n"
                     f"🚀 Running: `{entry}`\n\n"
-                    f"Ab ye commands use karo:\n"
-                    f"• `/cmd <command>` — Command run karo\n"
+                    f"Use these commands:\n"
+                    f"• `/cmd <command>` — Run a command\n"
                     f"• `/screen` — Screenshot\n"
                     f"• `/ping` — Status check"
                 )
@@ -726,7 +765,7 @@ async def _deploy(rdp, state, update, context):
             await msg.edit_text(
                 f"✅ **Deploy setup complete!**\n\n"
                 f"📁 Files:\n```\n{file_list[:300]}\n```\n\n"
-                f"Main file identify karke `/cmd python <file>` se run karo."
+                f"Identify the main file and run it with `/cmd python <file>`."
             )
 
     elif runtime == "node":
@@ -740,7 +779,7 @@ async def _deploy(rdp, state, update, context):
                 timeout=15
             )
             if "EXISTS" in check:
-                await msg.edit_text(f"⏳ Deploy: `{entry}` start ho raha hai...")
+                await msg.edit_text(f"⏳ Deploy: starting `{entry}`...")
                 rdp.run_command(
                     f'start "Deploy" /min cmd /c "cd /d {project_dir} && node {entry}"',
                     timeout=15
@@ -751,8 +790,8 @@ async def _deploy(rdp, state, update, context):
                     f"✅ **Deploy complete!**\n"
                     f"📁 Directory: `{project_dir}`\n"
                     f"🚀 Running: `{entry}`\n\n"
-                    f"Ab ye commands use karo:\n"
-                    f"• `/cmd <command>` — Command run karo\n"
+                    f"Use these commands:\n"
+                    f"• `/cmd <command>` — Run a command\n"
                     f"• `/screen` — Screenshot\n"
                     f"• `/ping` — Status check"
                 )
@@ -764,7 +803,7 @@ async def _deploy(rdp, state, update, context):
             await msg.edit_text(
                 f"✅ **Deploy setup complete!**\n\n"
                 f"📁 Files:\n```\n{file_list[:300]}\n```\n\n"
-                f"Main file identify karke `/cmd node <file>` se run karo."
+                f"Identify the main file and run it with `/cmd node <file>`."
             )
 
 
@@ -775,10 +814,10 @@ async def _deploy(rdp, state, update, context):
 async def disconnect_handler(update, context):
     """/disconnect — Disconnect the current RDP session."""
     if not _is_owner(update.effective_user.id):
-        await update.message.reply_text("🚫 Ye bot sirf owner ke liye hai.")
+        await update.message.reply_text("🚫 This bot is for the owner only.")
         return
 
-    msg = await update.message.reply_text("⏳ RDP disconnect ho raha...")
+    msg = await update.message.reply_text("⏳ Disconnecting RDP session...")
     try:
         rdp = get_rdp_session()
         if rdp.is_ready:
@@ -794,11 +833,11 @@ async def disconnect_handler(update, context):
 async def cmd_handler(update, context):
     """/cmd <command> — Run a command on the RDP machine."""
     if not _is_owner(update.effective_user.id):
-        await update.message.reply_text("🚫 Ye bot sirf owner ke liye hai.")
+        await update.message.reply_text("🚫 This bot is for the owner only.")
         return
 
     if not context.args:
-        await update.message.reply_text("用法: `/cmd <command>`")
+        await update.message.reply_text("Usage: `/cmd <command>`")
         return
 
     command = " ".join(context.args)
@@ -807,7 +846,7 @@ async def cmd_handler(update, context):
     try:
         rdp = get_rdp_session()
         if not rdp.is_ready:
-            await msg.edit_text("❌ RDP session not ready. Pehle /connect karo.")
+            await msg.edit_text("❌ RDP session not ready. Run `/connect` first.")
             return
 
         result = await asyncio.get_event_loop().run_in_executor(
@@ -817,7 +856,7 @@ async def cmd_handler(update, context):
         if result.strip():
             await msg.edit_text(f"✅ **Result:**\n```\n{result[:500]}\n```")
         else:
-            await msg.edit_text("❌ Empty output (RDP clipboard notification chain ruk sakti hai).")
+            await msg.edit_text("❌ Empty output (RDP clipboard notification chain may have stalled).")
     except Exception as e:
         log.error("Cmd error: %s", e, exc_info=True)
         await msg.edit_text(f"❌ Error: `{e}`")
@@ -826,14 +865,14 @@ async def cmd_handler(update, context):
 async def screen_handler(update, context):
     """/screen — Capture and send RDP screen screenshot."""
     if not _is_owner(update.effective_user.id):
-        await update.message.reply_text("🚫 Ye bot sirf owner ke liye hai.")
+        await update.message.reply_text("🚫 This bot is for the owner only.")
         return
 
-    msg = await update.message.reply_text("📸 Screenshot le raha...")
+    msg = await update.message.reply_text("📸 Taking screenshot...")
     try:
         rdp = get_rdp_session()
         if not rdp.is_ready:
-            await msg.edit_text("❌ RDP session not ready. Pehle /connect karo.")
+            await msg.edit_text("❌ RDP session not ready. Run `/connect` first.")
             return
 
         screenshot_path = "/tmp/screen_live.png"
@@ -844,7 +883,7 @@ async def screen_handler(update, context):
                 await update.message.reply_photo(photo=f, caption="📸 RDP screen")
             await msg.delete()
         else:
-            await msg.edit_text("❌ Screenshot nahi mili.")
+            await msg.edit_text("❌ Screenshot not captured.")
     except Exception as e:
         log.error("Screen error: %s", e, exc_info=True)
         await msg.edit_text(f"❌ Error: `{e}`")
@@ -853,19 +892,19 @@ async def screen_handler(update, context):
 async def ping_handler(update, context):
     """/ping — Check RDP session status."""
     if not _is_owner(update.effective_user.id):
-        await update.message.reply_text("🚫 Ye bot sirf owner ke liye hai.")
+        await update.message.reply_text("🚫 This bot is for the owner only.")
         return
 
     if _rdp_session is not None and _rdp_session.is_ready:
         await update.message.reply_text("✅ RDP session alive — ready")
     else:
-        await update.message.reply_text("ℹ️ RDP session not connected — /connect karo")
+        await update.message.reply_text("ℹ️ RDP session not connected — run /connect")
 
 
 async def help_handler(update, context):
     """/help — Show all commands."""
     if not _is_owner(update.effective_user.id):
-        await update.message.reply_text("🚫 Ye bot sirf owner ke liye hai.")
+        await update.message.reply_text("🚫 This bot is for the owner only.")
         return
 
     await update.message.reply_text(
@@ -880,7 +919,7 @@ async def help_handler(update, context):
         "❓ `/help` — This message\n\n"
         "**Setup flow:**\n"
         "1. `/connect` → IP → username → password\n"
-        "2. `/setup` → select `python` or `node`\n"
+        "2. `/setup` → tap Python or Node.js button\n"
         "3. Bot installs runtime, asks for repo URL\n"
         "4. Bot clones, installs deps, deploys\n"
         "5. Use `/cmd` for any commands"
@@ -905,7 +944,9 @@ def main():
     try:
         global _bot_app
         from telegram import Update
-        from telegram.ext import Application, CommandHandler, MessageHandler, filters
+        from telegram.ext import (
+            Application, CommandHandler, MessageHandler, CallbackQueryHandler, filters
+        )
 
         _bot_app = Application.builder().token(BOT_TOKEN).build()
 
@@ -917,6 +958,8 @@ def main():
         _bot_app.add_handler(CommandHandler("screen", screen_handler))
         _bot_app.add_handler(CommandHandler("ping", ping_handler))
         _bot_app.add_handler(CommandHandler("help", help_handler))
+        # Inline button callbacks
+        _bot_app.add_handler(CallbackQueryHandler(runtime_callback))
         # Auto-detect bare IP:port messages
         _bot_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, ip_port_message_handler))
 

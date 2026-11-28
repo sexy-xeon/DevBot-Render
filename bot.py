@@ -266,7 +266,7 @@ async def connect_handler(update, context):
             def _connect():
                 rdp.connect(
                     host=host, port=port, username=username,
-                    password=password, domain="", timeout=60,
+                    password=password, domain="", timeout=120,
                 )
 
             await asyncio.get_event_loop().run_in_executor(None, _connect)
@@ -351,7 +351,7 @@ async def _run_bg_and_wait(rdp, bg_cmd: str, check_cmd: str, label: str,
 
 
 async def install_handler(update, context):
-    """/install — Auto-install Python + Node.js on the RDP Windows machine."""
+    """/install — Auto-install Python + Node.js on RDP via direct download (fastest)."""
     if not _is_owner(update.effective_user.id):
         await update.message.reply_text("🚫 Ye bot sirf owner ke liye hai.")
         return
@@ -370,45 +370,31 @@ async def install_handler(update, context):
         if "Python" in check_py:
             await msg.edit_text(f"✅ Python already installed: `{check_py.strip()}`")
         else:
-            await msg.edit_text("⏳ Python install start kar raha hai (background)...")
-
-            # Try winget first — launch in background, poll for completion
-            py_winget = (
-                'winget install -e --id Python.Python.3.12 '
-                '--accept-source-agreements --accept-package-agreements --silent'
+            await msg.edit_text("⏳ Python download + install start kar raha hai...")
+            # Direct download — fastest, no winget needed
+            rdp.run_command(
+                'curl -L -o C:\\python_installer.exe '
+                'https://www.python.org/ftp/python/3.12.0/python-3.12.0-amd64.exe',
+                timeout=300
+            )
+            # Run installer silently in background
+            rdp.run_command(
+                'start "PythonDl" /min cmd /c "C:\\python_installer.exe /quiet InstallAllUsers=1 PrependPath=1 Include_test=0"',
+                timeout=15
             )
             ok, result = await _run_bg_and_wait(
-                rdp, py_winget, "python --version 2>&1",
-                "Python", msg, poll_interval=30, max_wait=600
+                rdp, 'C:\\python_installer.exe /quiet InstallAllUsers=1 PrependPath=1',
+                "python --version 2>&1", "Python", msg,
+                poll_interval=20, max_wait=300
             )
-
             if ok:
-                # Refresh PATH
                 rdp.run_command(
                     'setx PATH "%PATH%;%LOCALAPPDATA%\\Programs\\Python\\Python312\\;%LOCALAPPDATA%\\Programs\\Python\\Python312\\Scripts\\"',
                     timeout=15
                 )
                 await msg.edit_text(f"✅ Python installed: `{result.strip()}`")
             else:
-                # Fallback: direct download installer
-                await msg.edit_text("⏳ Winget fail hua — direct download se install kar raha...")
-                rdp.run_command(
-                    'curl -L -o C:\\python_installer.exe '
-                    'https://www.python.org/ftp/python/3.12.0/python-3.12.0-amd64.exe',
-                    timeout=300
-                )
-                # Run installer in background
-                rdp.run_command(
-                    'start "PythonDl" /min cmd /c "C:\\python_installer.exe /quiet InstallAllUsers=1 PrependPath=1 Include_test=0"',
-                    timeout=15
-                )
-                ok2, result2 = await _run_bg_and_wait(
-                    rdp, 'C:\\python_installer.exe /quiet InstallAllUsers=1 PrependPath=1',
-                    "python --version 2>&1", "Python2", msg,
-                    poll_interval=30, max_wait=600
-                )
-                final_py = rdp.run_command("python --version 2>&1", timeout=15)
-                await msg.edit_text(f"✅ Python install attempt: `{final_py.strip()}`")
+                await msg.edit_text(f"⚠️ Python install — manual check karo: `{result.strip()}`")
 
         # ── Step 2: Check & Install Node.js ──
         await msg.edit_text("⏳ Node.js check kar raha...")
@@ -416,37 +402,26 @@ async def install_handler(update, context):
         if "v" in check_node and "node" in check_node.lower():
             await msg.edit_text(f"✅ Node.js already installed: `{check_node.strip()}`")
         else:
-            await msg.edit_text("⏳ Node.js install start kar raha hai (background)...")
-
-            node_winget = (
-                'winget install -e --id OpenJS.NodeJS.LTS '
-                '--accept-source-agreements --accept-package-agreements --silent'
+            await msg.edit_text("⏳ Node.js download + install start kar raha hai...")
+            # Direct download MSI — fastest, no winget needed
+            rdp.run_command(
+                'curl -L -o C:\\node_installer.msi '
+                'https://nodejs.org/dist/v20.11.0/node-v20.11.0-x64.msi',
+                timeout=300
+            )
+            rdp.run_command(
+                'start "NodeDl" /min cmd /c "msiexec /i C:\\node_installer.msi /qn"',
+                timeout=15
             )
             ok, result = await _run_bg_and_wait(
-                rdp, node_winget, "node --version 2>&1",
-                "Node", msg, poll_interval=30, max_wait=600
+                rdp, 'msiexec /i C:\\node_installer.msi /qn',
+                "node --version 2>&1", "Node", msg,
+                poll_interval=20, max_wait=300
             )
-
             if ok:
                 await msg.edit_text(f"✅ Node.js installed: `{result.strip()}`")
             else:
-                await msg.edit_text("⏳ Winget fail hua — direct download se install kar raha...")
-                rdp.run_command(
-                    'curl -L -o C:\\node_installer.msi '
-                    'https://nodejs.org/dist/v20.11.0/node-v20.11.0-x64.msi',
-                    timeout=300
-                )
-                rdp.run_command(
-                    'start "NodeDl" /min cmd /c "msiexec /i C:\\node_installer.msi /qn"',
-                    timeout=15
-                )
-                ok2, result2 = await _run_bg_and_wait(
-                    rdp, 'msiexec /i C:\\node_installer.msi /qn',
-                    "node --version 2>&1", "Node2", msg,
-                    poll_interval=30, max_wait=600
-                )
-                final_node = rdp.run_command("node --version 2>&1", timeout=15)
-                await msg.edit_text(f"✅ Node.js install attempt: `{final_node.strip()}`")
+                await msg.edit_text(f"⚠️ Node.js install — manual check karo: `{result.strip()}`")
 
         final_py = rdp.run_command("python --version 2>&1", timeout=15)
         final_node = rdp.run_command("node --version 2>&1", timeout=15)
@@ -585,7 +560,7 @@ async def ip_port_message_handler(update, context):
             def _connect():
                 rdp.connect(
                     host=host, port=port, username=username,
-                    password=password, domain="", timeout=60,
+                    password=password, domain="", timeout=120,
                 )
 
             await asyncio.get_event_loop().run_in_executor(None, _connect)

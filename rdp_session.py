@@ -142,7 +142,8 @@ class RDPSession:
             port=port,
             domain=domain,
             autologon=True,
-            autologon_confirm=False,
+            autologon_confirm=True,
+            timeout=30,
         )
 
         credential = UniCredential(
@@ -168,7 +169,9 @@ class RDPSession:
         )
 
         conn = factory.get_connection(iosettings=iosettings)
-        log.info("Connecting to RDP %s:%s ...", host, port)
+        # Increase autologon/licensing timeout — default 15s is too short
+        conn.autologon_timeout = 90
+        log.info("Connecting to RDP %s:%s ... (autologon_timeout=90s)", host, port)
 
         result, err = await conn.connect()
         if err:

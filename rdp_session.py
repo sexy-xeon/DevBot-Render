@@ -4,20 +4,20 @@ RDP session driver built on aardwolf (a pure-Python asyncio RDP client).
 
 Aardwolf handles NLA/CredSSP/TLS natively. The asyncio event loop runs in a
 dedicated background thread. The bot opens a cmd.exe shell on the RDP machine
-(via AlternateShell) and executes commands, capturing output through the
-clipboard channel using the `clip` command.
+(via AlternateShell) and executes commands.
+
+Command output is captured via an HTTP callback: a local HTTP server receives
+a POST from the remote machine's PowerShell, completely bypassing the RDP
+clipboard notification chain (which is intermittent and dies after a few
+updates on many Windows Server configurations).
 
 Key configuration that makes this work:
   - stype=asyauthSecret.PASSWORD  (plaintext password, not NT hash)
-  - autologon_confirm=False        (logon completes without waiting for a
-                                    LOGON_EXTENDED_INFO confirmation event)
-  - clipboard_use_pyperclip=False  (pyperclip crashes on headless Linux;
-                                    disabling it lets clipboard data flow
-                                    through the RDPECLIP channel)
-  - AlternateShell='cmd.exe'       (patched into aardwolf source; session
-                                    starts directly in a command shell)
-  - ext_out_queue consumer         (video frames must be consumed by a
-                                    background task to keep the session alive)
+  - autologon_confirm=True        (logon completes and server confirms)
+  - clipboard_use_pyperclip=False (pyperclip crashes on headless Linux)
+  - AlternateShell='cmd.exe'      (patched into aardwolf source)
+  - ext_out_queue consumer        (video frames must be consumed)
+  - HTTP callback server          (command output bypasses clipboard)
 
 All public methods are thread-safe (they marshal work onto the asyncio loop).
 """
@@ -27,6 +27,11 @@ import logging
 import threading
 import time
 import os
+import queue
+import socket
+import json
+import urllib.request
+import urllib.error
 
 from aardwolf.commons.factory import RDPConnectionFactory
 from aardwolf.commons.target import RDPTarget
@@ -34,6 +39,7 @@ from aardwolf.commons.iosettings import RDPIOSettings
 from asyauth.common.credentials import UniCredential
 from asyauth.common.constants import asyauthSecret, asyauthProtocol
 from asyauth.common.subprotocols import SubProtocolNative
+from aardwolf.protocol.x224.constants import SUPP_PROTOCOLS
 
 log = logging.getLogger("rdp_session")
 
@@ -53,14 +59,43 @@ SCANCODES = {
     "WIN_R": 0x5C,
 }
 
-# Arrow keys and Win use the extended scancode flag.
 EXTENDED_KEYS = {"LEFT", "RIGHT", "UP", "DOWN", "WIN_L", "WIN_R"}
+
+
+class _CmdCallbackHandler:
+    """Thread-safe command output receiver for the HTTP callback server."""
+
+    def __init__(self):
+        self._results = queue.Queue()
+
+    def submit(self, output: str):
+        """Store a command output for the waiting run_command caller."""
+        self._results.put(output)
+
+    def get(self, timeout: float = 60.0) -> str:
+        """Get the next command output, blocking up to timeout seconds."""
+        try:
+            return self._results.get(timeout=timeout)
+        except queue.Empty:
+            return ""
+
+    def drain(self):
+        """Clear any stale results."""
+        while not self._results.empty():
+            try:
+                self._results.get_nowait()
+            except queue.Empty:
+                break
+
+
+# Global callback handler (shared between RDPSession and HTTP server)
+_callback_handler = _CmdCallbackHandler()
 
 
 class RDPSession:
     """One persistent RDP connection. Type text / keys into the remote cmd.exe."""
 
-    def __init__(self, auto_reconnect: bool = True):
+    def __init__(self, auto_reconnect: bool = True, callback_url: str = "http://127.0.0.1:8080/cmd"):
         self._loop = None
         self._thread = None
         self._conn = None
@@ -72,6 +107,7 @@ class RDPSession:
         self._consumer_task = None
         self._watchdog_task = None
         self._closing = False
+        self._callback_url = callback_url
 
         # credentials / target, kept for reconnection
         self._host = None
@@ -111,9 +147,9 @@ class RDPSession:
         future = asyncio.run_coroutine_threadsafe(coro, self._loop)
         return future.result(timeout=timeout if timeout else 60)
 
-    def connect(self, host: str, port: int = 3330, username: str = "",
+    def connect(self, host: str, port: int = 3389, username: str = "",
                 password: str = "", domain: str = "",
-                screen=(1024, 768), timeout: float = 60.0):
+                screen=(1024, 768), timeout: float = 120.0):
         """Connect and block until the Windows cmd.exe session is ready."""
         self._start_loop()
         self._session_ready.clear()
@@ -161,6 +197,7 @@ class RDPSession:
             os.path.dirname(os.path.abspath(__file__)),
             "clipboard_store.txt"
         )
+        iosettings.supported_protocols = SUPP_PROTOCOLS.HYBRID_EX
 
         factory = RDPConnectionFactory(
             iosettings=iosettings,
@@ -180,12 +217,11 @@ class RDPSession:
         self._conn = conn
         self._connected = True
 
-        # Start the ext_out_queue consumer (video frames must be consumed
-        # to keep the session alive and the desktop buffer updated)
+        # Start the ext_out_queue consumer (video frames must be consumed)
         if self._consumer_task is None or self._consumer_task.done():
             self._consumer_task = asyncio.create_task(self._consume_ext_out())
 
-        # Start the watchdog (monitors connection health, auto-reconnects)
+        # Start the watchdog
         if self._watchdog_task is None or self._watchdog_task.done():
             self._watchdog_task = asyncio.create_task(self._watchdog())
 
@@ -205,13 +241,7 @@ class RDPSession:
         log.info("RDP session established - cmd.exe ready")
 
     async def _watchdog(self):
-        """Background task: monitor RDP connection health and auto-reconnect.
-
-        Checks every 10s whether the connection is still alive. If the
-        session drops, attempts to reconnect with exponential backoff.
-        The ext_out_queue consumer keeps running across reconnects so the
-        screen stays alive and the background process never dies.
-        """
+        """Background task: monitor RDP connection health and auto-reconnect."""
         try:
             while True:
                 await asyncio.sleep(10)
@@ -224,74 +254,48 @@ class RDPSession:
                     log.warning("Consumer task died, reconnecting...")
                     self._session_ready.clear()
                     self._connected = False
-                    self._reconnect()
+                    await self._reconnect_async()
                     continue
-                # Check if the connection object is still valid
-                try:
-                    # Lightweight check: if ext_out_queue has stopped producing
-                    # frames for a long time, the connection may be dead
-                    # We don't block here, just log if something looks off
-                    pass
-                except Exception:
-                    log.warning("Connection health check failed, reconnecting...")
-                    self._session_ready.clear()
-                    self._connected = False
-                    self._reconnect()
         except asyncio.CancelledError:
             pass
         except Exception as e:
             log.debug("Watchdog stopped: %s", e)
 
-    def _reconnect(self):
-        """Reconnect the RDP session (called by watchdog or _on_close_cb)."""
+    async def _reconnect_async(self):
+        """Async reconnect — runs on the loop thread without blocking."""
         if self._closing:
-            return
+            return False
         self._reconnect_attempts += 1
         if self._reconnect_attempts > 10:
             log.error("Max reconnect attempts reached, giving up")
             self._session_ready.clear()
-            return
+            return False
 
         log.warning("Reconnecting (attempt %d/10)...", self._reconnect_attempts)
+        try:
+            if self._conn:
+                try:
+                    await self._conn.terminate()
+                except Exception:
+                    pass
+                self._conn = None
+            self._connected = False
 
-        async def _do_reconnect():
-            try:
-                # Terminate old connection if still alive
-                if self._conn:
-                    try:
-                        await self._conn.terminate()
-                    except Exception:
-                        pass
-                    self._conn = None
-                self._connected = False
+            await asyncio.sleep(3)
 
-                # Wait before reconnecting
-                await asyncio.sleep(3)
-
-                # Reconnect
-                await self._do_connect(
-                    self._host, self._port,
-                    self._username, self._password, self._domain
-                )
-                self._reconnect_attempts = 0
-                log.info("Reconnect successful")
-            except Exception as e:
-                log.error("Reconnect failed: %s", e)
-                # Schedule another reconnect attempt
-                if self._loop and not self._closing:
-                    self._loop.call_later(5, self._reconnect)
-
-        if self._loop:
-            future = asyncio.run_coroutine_threadsafe(_do_reconnect(), self._loop)
-            future.result(timeout=120) if self._loop.is_running() else None
+            await self._do_connect(
+                self._host, self._port,
+                self._username, self._password, self._domain
+            )
+            self._reconnect_attempts = 0
+            log.info("Reconnect successful")
+            return True
+        except Exception as e:
+            log.error("Reconnect failed: %s", e)
+            return False
 
     async def _consume_ext_out(self):
-        """Background task: drain ext_out_queue to keep the session alive.
-
-        This consumer runs continuously across reconnects — it keeps the
-        desktop buffer updating so the screen stays alive. If the consumer
-        task dies, the watchdog detects it and triggers a reconnect.
-        """
+        """Background task: drain ext_out_queue to keep the session alive."""
         try:
             while True:
                 if self._conn is None:
@@ -304,7 +308,6 @@ class RDPSession:
                 except asyncio.CancelledError:
                     raise
                 except Exception:
-                    # Connection may be dropping — let watchdog handle it
                     await asyncio.sleep(1)
                     continue
         except asyncio.CancelledError:
@@ -319,11 +322,8 @@ class RDPSession:
         self._connected = False
         if self._auto_reconnect and self._host:
             log.warning("Connection closed — triggering auto-reconnect")
-            self._reconnect()
-
-    def _schedule_reconnect(self):
-        """Legacy method — kept for compatibility, delegates to _reconnect()."""
-        self._reconnect()
+            if self._loop:
+                asyncio.run_coroutine_threadsafe(self._reconnect_async(), self._loop)
 
     def disconnect(self):
         self._auto_reconnect = False
@@ -395,12 +395,15 @@ class RDPSession:
 
     # ------------------------------------------------------------------ command execution
 
-    def run_command(self, command: str, timeout: float = 15.0) -> str:
+    def run_command(self, command: str, timeout: float = 60.0) -> str:
         """
         Run a command in cmd.exe and return its output.
 
-        Uses `command | clip` to send the output directly to the clipboard,
-        then reads it back through the RDP clipboard channel.
+        Uses an HTTP callback: a PowerShell one-liner on the remote machine
+        runs the command, captures the output, and POSTs it back to the
+        local HTTP server. This completely bypasses the RDP clipboard
+        notification chain (which is intermittent and dies on many
+        Windows Server configurations).
         """
         if not self._session_ready.is_set():
             raise RuntimeError("RDP session is not ready")
@@ -411,26 +414,38 @@ class RDPSession:
 
     async def _run_command_async(self, command, timeout):
         conn = self._conn
-        cmd_str = f"{command} | clip"
-        await self._type_async(cmd_str, enter=True, char_delay=0.1)
+        callback_url = self._callback_url
 
-        # Wait for the remote `clip` command to execute and the clipboard
-        # to be updated by the remote's auto-notification chain.
-        await asyncio.sleep(4.0)
+        # Escape the command for PowerShell
+        safe_cmd = command.replace("'", "''")
 
-        result = await conn.get_current_clipboard_text()
+        # Use a unique temp file to avoid conflicts
+        temp_file = f"C:\\devbot_tmp_{int(time.time()*1000)}.txt"
 
-        # The remote intermittently stops sending CB_FORMAT_LIST notifications
-        # after several clipboard updates. If the clipboard is empty (no
-        # notification arrived), retry by re-typing the command. Do NOT send
-        # a reset/marker command — that blocks the notification chain.
-        for retry in range(2):
-            if result.strip():
-                break
-            await self._type_async(cmd_str, enter=True, char_delay=0.1)
-            await asyncio.sleep(4.0)
-            result = await conn.get_current_clipboard_text()
+        # PowerShell script: run command, write output to temp file,
+        # then use curl.exe to POST it to the callback URL.
+        # curl.exe is available on Windows 10/11 and Server 2016+.
+        # Using --data-binary @file avoids encoding issues with base64.
+        ps_script = (
+            f"$out = & {{ {safe_cmd} }} 2>&1 | Out-String; "
+            f"[IO.File]::WriteAllText('{temp_file}', $out); "
+            f"curl.exe -s -X POST -H 'Content-Type: text/plain' "
+            f"--data-binary @'{temp_file}' '{callback_url}'; "
+            f"Remove-Item '{temp_file}' -ErrorAction SilentlyContinue"
+        )
 
-        # Clean up trailing newlines and whitespace
-        return result.strip()
+        # Type: powershell -NoProfile -Command "<script>"
+        full_cmd = f"powershell -NoProfile -Command \"{ps_script}\""
 
+        # Drain any stale results
+        _callback_handler.drain()
+
+        # Type the command
+        await self._type_async(full_cmd, enter=True, char_delay=0.05)
+
+        # Wait for the callback to arrive
+        result = _callback_handler.get(timeout=timeout)
+        if result:
+            return result.strip()
+
+        return ""

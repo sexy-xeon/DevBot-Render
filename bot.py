@@ -30,6 +30,7 @@ screen-alive (ext_out_queue consumer) so it never dies.
 """
 
 import asyncio
+import base64
 import logging
 import os
 import re
@@ -68,34 +69,58 @@ _setup_state = {}  # user_id → {"runtime": "python"|"node", "repo_url":, "dir"
 # Health check HTTP server (keeps Render port open)
 # ──────────────────────────────────────────────
 
-class _HealthHandler(BaseHTTPRequestHandler):
-    """Health-check handler — also returns full diagnostics."""
+class _CombinedHandler(BaseHTTPRequestHandler):
+    """Combined handler — health check (GET) + RDP callback (POST /cmd)."""
 
     def do_GET(self):
-        diag = []
-        diag.append("STATUS: OK")
-        diag.append(f"BOT_TOKEN: {'set' if BOT_TOKEN and len(BOT_TOKEN) > 10 else 'MISSING'}")
-        diag.append(f"OWNER_ID: {OWNER_ID}")
-        diag.append(f"Bot app: {'built' if _bot_app is not None else 'NOT built'}")
-        diag.append(f"RDP session: {'ready' if _rdp_session and _rdp_session.is_ready else 'not connected'}")
-        if _last_error:
-            diag.append(f"ERROR: {_last_error}")
-        body = "\n".join(diag).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "text/plain")
-        self.end_headers()
-        self.wfile.write(body)
+        if self.path == "/" or self.path == "/health":
+            diag = []
+            diag.append("STATUS: OK")
+            diag.append(f"BOT_TOKEN: {'set' if BOT_TOKEN and len(BOT_TOKEN) > 10 else 'MISSING'}")
+            diag.append(f"OWNER_ID: {OWNER_ID}")
+            diag.append(f"Bot app: {'built' if _bot_app is not None else 'NOT built'}")
+            diag.append(f"RDP session: {'ready' if _rdp_session and _rdp_session.is_ready else 'not connected'}")
+            if _last_error:
+                diag.append(f"ERROR: {_last_error}")
+            body = "\n".join(diag).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_response(404)
+            self.end_headers()
+
+    def do_POST(self):
+        if self.path == "/cmd":
+            length = int(self.headers.get("Content-Length", 0))
+            body = self.rfile.read(length) if length > 0 else b""
+            try:
+                from rdp_session import _callback_handler
+                text = body.decode("utf-8", errors="replace").strip()
+                _callback_handler.submit(text)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.end_headers()
+                self.wfile.write(b"OK")
+            except Exception as e:
+                log.error("Callback error: %s", e)
+                self.send_response(500)
+                self.end_headers()
+        else:
+            self.send_response(404)
+            self.end_headers()
 
     def log_message(self, *args, **kwargs):
         pass
 
 
-def start_health_server(port: int = 8080):
-    """Start a lightweight HTTP server in a background thread."""
-    server = HTTPServer(("0.0.0.0", port), _HealthHandler)
+def start_http_server(port: int = 8080):
+    """Start the combined HTTP server (health + callback) in a background thread."""
+    server = HTTPServer(("0.0.0.0", port), _CombinedHandler)
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()
-    log.info(f"Health server listening on 0.0.0.0:{port}")
+    log.info(f"HTTP server listening on 0.0.0.0:{port} (health + callback)")
     return server
 
 
@@ -132,8 +157,14 @@ def get_rdp_session():
 
                 RDPSession.save_screenshot = _save_screenshot
 
-            _rdp_session = RDPSession(auto_reconnect=True)
-            log.info("RDP session created")
+            # Callback URL: the Render service's public URL
+            # The RDP machine will POST command output here
+            callback_url = os.getenv(
+                "RDP_CALLBACK_URL",
+                "https://devbot-nzyz.onrender.com/cmd"
+            )
+            _rdp_session = RDPSession(auto_reconnect=True, callback_url=callback_url)
+            log.info("RDP session created (callback: %s)", callback_url)
         except Exception as e:
             log.error("Failed to create RDP session: %s", e, exc_info=True)
             raise
@@ -936,10 +967,10 @@ def main():
     log.info("BOT_TOKEN set: %s", "yes" if BOT_TOKEN and len(BOT_TOKEN) > 10 else "NO!")
     log.info("OWNER_ID: %s", OWNER_ID)
 
-    # Start health check server FIRST
-    health_port = int(os.getenv("PORT", "8080"))
-    start_health_server(health_port)
-    log.info("Health server started on port %d", health_port)
+    # Start combined HTTP server (health check + RDP callback)
+    http_port = int(os.getenv("PORT", "8080"))
+    start_http_server(http_port)
+    log.info("HTTP server started on port %d", http_port)
 
     try:
         global _bot_app
